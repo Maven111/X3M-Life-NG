@@ -1,3 +1,4 @@
+import { randomInt } from 'crypto';
 import { prisma } from '@/lib/prisma';
 import { CareerEventType, EmploymentStatus, OrganisationUnitType } from '@prisma/client';
 
@@ -314,18 +315,35 @@ export class PlayerService {
         throw new Error(`Entry-level role not configured for track: ${track.code}`);
       }
 
-      // 3. Resolve Business Unit (BU1, BU2, or BU3)
-      const requestedUnitCode = input.organisationUnitCode || 'BU1';
-      const orgUnit = await tx.organisationUnit.findFirst({
+      // 3. Auto-assign Business Unit (BU1, BU2, or BU3) using balanced random distribution
+      const activeBusinessUnits = await tx.organisationUnit.findMany({
         where: {
-          code: requestedUnitCode,
           isActive: true,
           unitType: OrganisationUnitType.BUSINESS_UNIT
-        }
+        },
+        include: {
+          _count: {
+            select: {
+              employees: {
+                where: { isCurrent: true }
+              }
+            }
+          }
+        },
+        orderBy: { code: 'asc' }
       });
-      if (!orgUnit) {
-        throw new Error(`Invalid business unit assignment: ${requestedUnitCode}`);
+
+      if (activeBusinessUnits.length === 0) {
+        throw new Error('No active business units are configured for placement.');
       }
+
+      // Keep BUs balanced while still genuinely random: pick randomly among BUs within +1 of min headcount
+      const minHeadcount = Math.min(...activeBusinessUnits.map((u) => u._count.employees));
+      const candidateUnits = activeBusinessUnits.filter(
+        (u) => u._count.employees <= minHeadcount + 1
+      );
+      const pool = candidateUnits.length > 0 ? candidateUnits : activeBusinessUnits;
+      const orgUnit = pool[randomInt(pool.length)];
 
       // 4. Create PlayerProfile (if not already present)
       const profile = player.profile
@@ -378,7 +396,7 @@ export class PlayerService {
           unitNameSnapshot: orgUnit.name,
           salarySnapshot: startingSalary,
           effectiveGameDay: 1,
-          notes: `Joined X3M Ideas as ${entryRole.title} in ${orgUnit.name}.`
+          notes: `Joined X3M Ideas as ${entryRole.title}; assigned by HR to ${orgUnit.name}.`
         }
       });
 
