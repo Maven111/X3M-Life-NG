@@ -58,13 +58,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const message = err instanceof Error ? err.message : 'Failed to complete onboarding';
-    const status =
-      message.includes('already been completed') ? 409 :
-      message.includes('Invalid') ? 400 : 500;
+    const rawMessage = err instanceof Error ? err.message : '';
+    console.error('[API /api/player/onboarding] Error:', err);
 
-    console.error('[API /api/player/onboarding] Error:', message);
-    return NextResponse.json({ error: message }, { status });
+    if (rawMessage.includes('already been completed')) {
+      return NextResponse.json({ error: rawMessage }, { status: 409 });
+    }
+    if (rawMessage.startsWith('Invalid or inactive career track:')) {
+      return NextResponse.json({ error: rawMessage }, { status: 400 });
+    }
+
+    return NextResponse.json(
+      { error: 'Unable to complete onboarding right now. Please try again in a moment.' },
+      { status: 500 }
+    );
   }
 }
 

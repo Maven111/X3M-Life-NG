@@ -11,7 +11,11 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   try {
     const options = await PlayerService.getOnboardingOptions();
-    return NextResponse.json(options);
+    return NextResponse.json(options, {
+      headers: {
+        'Cache-Control': 'public, max-age=120, stale-while-revalidate=300'
+      }
+    });
   } catch (err) {
     console.error('[API /api/onboarding/options] Error:', err);
     return NextResponse.json(

@@ -4,7 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
-import { FBXLoader } from 'three-stdlib';
+import { DRACOLoader, GLTFLoader } from 'three-stdlib';
 import { Pencil, RotateCcw, Sparkles, Play, Pause } from 'lucide-react';
 import {
   getBottomHex,
@@ -25,9 +25,9 @@ import {
   type TopKeyValue
 } from '@/config/character-options';
 
-const CHARACTER_URL = '/api/assets/3d%20characters/Players/player-character.fbx';
-const IDLE_ANIM_URL = '/api/assets/3d%20characters/Players/Idle.fbx';
-const WALK_ANIM_URL = '/api/assets/3d%20characters/Players/Walking.fbx';
+const CDN_3D_BASE = (process.env.NEXT_PUBLIC_3D_ASSETS_BASE_URL || '').replace(/\/+$/, '');
+const LOCAL_GLB_URL = '/models/player-character.glb';
+const PRIMARY_GLB_URL = CDN_3D_BASE ? `${CDN_3D_BASE}/players/player-character.glb` : LOCAL_GLB_URL;
 
 export type FBXStudioAnim = 'Idle' | 'Walking';
 export type StudioCameraFocus = 'full' | 'head' | 'face';
@@ -57,87 +57,122 @@ export interface CharacterStudioFBXProps {
 }
 
 // =============================================================================
-// Module-level singleton FBX loader cache
+// Module-level singleton Draco GLB loader cache (character + all animations in 1.01 MB)
 // =============================================================================
-let cachedModelPromise: Promise<THREE.Group> | null = null;
-let cachedClipsPromise: Promise<Record<string, THREE.AnimationClip>> | null = null;
+interface LoadedCharacterBundle {
+  model: THREE.Group;
+  clips: Record<string, THREE.AnimationClip>;
+}
+
+let cachedBundlePromise: Promise<LoadedCharacterBundle> | null = null;
 const progressListeners = new Set<(pct: number, label: string) => void>();
 
-function loadPlayerFBXOnce(): Promise<THREE.Group> {
-  if (!cachedModelPromise) {
-    cachedModelPromise = new Promise<THREE.Group>((resolve, reject) => {
-      const loader = new FBXLoader();
-      loader.load(
-        CHARACTER_URL,
-        (fbx) => {
-          progressListeners.forEach((cb) => cb(100, 'Character ready'));
-          resolve(fbx);
-        },
-        (xhr) => {
-          if (xhr.lengthComputable && xhr.total > 0) {
-            const pct = Math.min(99, Math.max(4, Math.round((xhr.loaded / xhr.total) * 100)));
-            progressListeners.forEach((cb) => cb(pct, `Streaming X3M 3D Character · ${pct}%`));
-          } else if (xhr.loaded > 0) {
-            const mb = (xhr.loaded / (1024 * 1024)).toFixed(1);
-            const pct = Math.min(96, Math.round((xhr.loaded / (45 * 1024 * 1024)) * 100));
-            progressListeners.forEach((cb) => cb(pct, `Streaming X3M 3D Character · ${mb} MB`));
-          }
-        },
-        (err) => {
-          cachedModelPromise = null;
-          reject(err);
+function loadGlbFromUrl(loader: GLTFLoader, url: string): Promise<LoadedCharacterBundle> {
+  return new Promise<LoadedCharacterBundle>((resolve, reject) => {
+    loader.load(
+      url,
+      (gltf) => {
+        const clips: Record<string, THREE.AnimationClip> = {};
+        for (const clip of gltf.animations ?? []) {
+          if (clip.name) clips[clip.name] = clip;
         }
-      );
+        progressListeners.forEach((cb) => cb(100, 'Character ready'));
+        resolve({ model: gltf.scene, clips });
+      },
+      (xhr) => {
+        if (xhr.lengthComputable && xhr.total > 0) {
+          const pct = Math.min(99, Math.max(4, Math.round((xhr.loaded / xhr.total) * 100)));
+          progressListeners.forEach((cb) => cb(pct, `Loading X3M 3D Character · ${pct}%`));
+        } else if (xhr.loaded > 0) {
+          const kb = Math.round(xhr.loaded / 1024);
+          const pct = Math.min(96, Math.round((xhr.loaded / (1.05 * 1024 * 1024)) * 100));
+          progressListeners.forEach((cb) => cb(pct, `Loading X3M 3D Character · ${kb} KB`));
+        }
+      },
+      (err) => reject(err)
+    );
+  });
+}
+
+function loadCharacterBundleOnce(): Promise<LoadedCharacterBundle> {
+  if (!cachedBundlePromise) {
+    cachedBundlePromise = (async () => {
+      const dracoLoader = new DRACOLoader();
+      dracoLoader.setDecoderPath('/draco/');
+      const loader = new GLTFLoader();
+      loader.setDRACOLoader(dracoLoader);
+
+      try {
+        return await loadGlbFromUrl(loader, PRIMARY_GLB_URL);
+      } catch (cdnErr) {
+        if (PRIMARY_GLB_URL !== LOCAL_GLB_URL) {
+          return await loadGlbFromUrl(loader, LOCAL_GLB_URL);
+        }
+        cachedBundlePromise = null;
+        throw cdnErr;
+      }
+    })().catch((err) => {
+      cachedBundlePromise = null;
+      throw err;
     });
   }
-  return cachedModelPromise;
+  return cachedBundlePromise;
 }
 
-function loadClipsOnce(): Promise<Record<string, THREE.AnimationClip>> {
-  if (!cachedClipsPromise) {
-    cachedClipsPromise = (async () => {
-      const loader = new FBXLoader();
-      const loadOne = (id: FBXStudioAnim, url: string) =>
-        new Promise<[string, THREE.AnimationClip | null]>((resolve) => {
-          loader.load(
-            url,
-            (animFbx) => {
-              if (animFbx.animations && animFbx.animations.length > 0) {
-                const clip = animFbx.animations[0].clone();
-                clip.name = id;
-                resolve([id, clip]);
-              } else {
-                resolve([id, null]);
-              }
-            },
-            undefined,
-            () => resolve([id, null])
-          );
-        });
-
-      const entries = await Promise.all([
-        loadOne('Idle', IDLE_ANIM_URL),
-        loadOne('Walking', WALK_ANIM_URL)
-      ]);
-
-      const result: Record<string, THREE.AnimationClip> = {};
-      for (const [id, clip] of entries) {
-        if (clip) result[id] = clip;
-      }
-      return result;
-    })();
-  }
-  return cachedClipsPromise;
-}
-
-function findBone(bones: THREE.Bone[], suffix: string): THREE.Bone | null {
+function findRigNode(root: THREE.Object3D, suffix: string): THREE.Object3D | null {
   const target = suffix.toLowerCase();
-  return (
-    bones.find((b) => {
-      const clean = b.name.toLowerCase().replace(/^mixamorig\d*:?/, '');
-      return clean === target;
-    }) ?? null
-  );
+  const matches: THREE.Object3D[] = [];
+
+  root.traverse((obj) => {
+    if (!obj.name) return;
+    // Strip Mixamo prefix (mixamorig4: / mixamorig4) AND GLTFLoader duplicate suffix (_1, _2, ...)
+    const clean = obj.name
+      .toLowerCase()
+      .replace(/^mixamorig\d*:?/, '')
+      .replace(/_\d+$/, '');
+    if (clean === target) {
+      matches.push(obj);
+    }
+  });
+
+  if (matches.length === 0) return null;
+  if (matches.length === 1) return matches[0];
+
+  // GLB exports of multi-skin Mixamo FBXs nest duplicate Head/Neck nodes (e.g. animated parent Object3D
+  // whose parent is Neck, wrapping inner skin Bone copies). Prefer the node on the real skeleton hierarchy
+  // whose parent has a different semantic name (the animated driver node) and sits at true head height.
+  const tmp = new THREE.Vector3();
+  let best = matches[0];
+  let bestScore = -Infinity;
+  for (const obj of matches) {
+    obj.getWorldPosition(tmp);
+    const parentClean = (obj.parent?.name || '')
+      .toLowerCase()
+      .replace(/^mixamorig\d*:?/, '')
+      .replace(/_\d+$/, '');
+    const isDriverNode = parentClean !== '' && parentClean !== target ? 1e6 : 0;
+    const score = isDriverNode + tmp.y * 1000 + tmp.lengthSq();
+    if (score > bestScore) {
+      bestScore = score;
+      best = obj;
+    }
+  }
+  return best;
+}
+
+/**
+ * GLB textures converted from Mixamo FBX (flipY=true) are loaded by GLTFLoader as ImageBitmap with flipY=false.
+ * WebGL2 ignores tex.flipY on ImageBitmap, so flipping V via repeat/offset restores exact FBX UV alignment.
+ */
+function fixGlbTextureFlip(tex: THREE.Texture | null | undefined): void {
+  if (!tex || tex.userData.__x3mFlipFixed) return;
+  if (!tex.flipY) {
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.y = -Math.abs(tex.repeat.y || 1);
+    tex.offset.y = 1;
+    tex.needsUpdate = true;
+  }
+  tex.userData.__x3mFlipFixed = true;
 }
 
 const BUILD_PROFILES: Record<BuildValue, { sx: number; sz: number }> = {
@@ -355,6 +390,9 @@ function buildBodyMaterial(origMat: THREE.MeshPhongMaterial | THREE.MeshStandard
     uChin: { value: 0 }
   };
 
+  fixGlbTextureFlip(origMat.map);
+  fixGlbTextureFlip(origMat.normalMap);
+
   const material = new THREE.MeshStandardMaterial({
     color: '#FFFFFF',
     map: origMat.map ?? null,
@@ -483,6 +521,10 @@ function buildBodyMaterial(origMat: THREE.MeshPhongMaterial | THREE.MeshStandard
             detail = mix(detail, 1.0, fScalp * 0.96);
           }
 
+          // Smooth out baked collar/neck shadow mark on lower neck (y 145.8..152.2)
+          float neckSmooth = smoothstep(152.2, 148.0, vBindPos.y);
+          detail = mix(detail, max(detail, 0.96), neckSmooth * 0.88);
+
           vec3 skinFinal = uSkinColor * detail;
 
           float ax = abs(vBindPos.x);
@@ -542,7 +584,7 @@ function buildBodyMaterial(origMat: THREE.MeshPhongMaterial | THREE.MeshStandard
         }`
       );
   };
-  material.customProgramCacheKey = () => 'x3m_body_v5';
+  material.customProgramCacheKey = () => 'x3m_body_v6';
   return { material, uniforms };
 }
 
@@ -1522,7 +1564,7 @@ function FBXPlayerRig({
   const actionsRef = useRef<Record<string, THREE.AnimationAction>>({});
   const activeActionRef = useRef<THREE.AnimationAction | null>(null);
 
-  const headBoneRef = useRef<THREE.Bone | null>(null);
+  const headBoneRef = useRef<THREE.Object3D | null>(null);
   const headAnchorRef = useRef<THREE.Group>(null);
   const [headHeight, setHeadHeight] = useState(0.22);
   const [rigReady, setRigReady] = useState(0);
@@ -1554,16 +1596,11 @@ function FBXPlayerRig({
   useEffect(() => () => topTexture?.dispose(), [topTexture]);
   useEffect(() => () => bottomTexture?.dispose(), [bottomTexture]);
 
-  // 1. Setup PBR shader-driven materials across all meshes & locate Mixamo Head bone
+  // 1. Setup PBR shader-driven materials across all meshes & locate Mixamo Head node
   useEffect(() => {
-    const allBones: THREE.Bone[] = [];
     const mRefs: typeof meshesRef.current = {};
 
     model.traverse((child) => {
-      if ((child as THREE.Bone).isBone) {
-        allBones.push(child as THREE.Bone);
-      }
-
       const mesh = child as THREE.Mesh;
       if (mesh.isMesh) {
         mesh.castShadow = true;
@@ -1586,6 +1623,8 @@ function FBXPlayerRig({
           mesh.receiveShadow = false;
           const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
           mats.forEach((mat) => {
+            const stdMat = mat as THREE.MeshStandardMaterial;
+            fixGlbTextureFlip(stdMat.map);
             mat.transparent = true;
             mat.depthWrite = false;
             mat.alphaTest = 0.2;
@@ -1621,18 +1660,19 @@ function FBXPlayerRig({
       }
     });
 
-    const headBone = findBone(allBones, 'head');
-    const headTop = findBone(allBones, 'headtop_end');
+    model.updateMatrixWorld(true);
+    const headBone = findRigNode(model, 'head');
+    const headTop = findRigNode(model, 'headtop_end');
     headBoneRef.current = headBone;
     meshesRef.current = mRefs;
 
-    model.updateMatrixWorld(true);
     if (headBone && headTop) {
       const p1 = new THREE.Vector3();
       const p2 = new THREE.Vector3();
       headBone.getWorldPosition(p1);
       headTop.getWorldPosition(p2);
-      const dist = p1.distanceTo(p2) * 0.01;
+      const rawDist = p1.distanceTo(p2);
+      const dist = rawDist > 1.0 ? rawDist * 0.01 : rawDist;
       if (dist > 0.12 && dist < 0.42) setHeadHeight(dist);
     }
 
@@ -1910,21 +1950,17 @@ export function CharacterStudioFBX({
     };
     progressListeners.add(onProgress);
 
-    loadPlayerFBXOnce()
-      .then((fbx) => {
+    loadCharacterBundleOnce()
+      .then((bundle) => {
         if (!mounted) return;
-        setModel(fbx);
+        setModel(bundle.model);
+        setClips(bundle.clips);
         setLoadPercent(100);
-        return loadClipsOnce();
-      })
-      .then((loadedClips) => {
-        if (!mounted || !loadedClips) return;
-        setClips(loadedClips);
       })
       .catch((err) => {
         if (!mounted) return;
-        console.error('[CharacterStudioFBX] Failed to load FBX:', err);
-        setLoadError('Could not stream player-character.fbx. Tap Retry.');
+        console.error('[CharacterStudioFBX] Failed to load 3D character:', err);
+        setLoadError('Could not load player-character.glb. Tap Retry.');
       });
 
     return () => {
@@ -1943,8 +1979,7 @@ export function CharacterStudioFBX({
   };
 
   const handleRetry = () => {
-    cachedModelPromise = null;
-    cachedClipsPromise = null;
+    cachedBundlePromise = null;
     setLoadError(null);
     setLoadPercent(6);
     setRetryCount((n) => n + 1);

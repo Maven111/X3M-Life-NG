@@ -20,9 +20,12 @@ export interface PromotionEligibility {
 
 const DEFAULT_PHASE1_THRESHOLDS: Record<number, Phase1PromotionCriteria> = {
   2: { minPerformanceScore: 70, minTenureGameDays: 7 },
-  3: { minPerformanceScore: 75, minTenureGameDays: 14 },
-  4: { minPerformanceScore: 80, minTenureGameDays: 28 },
-  5: { minPerformanceScore: 85, minTenureGameDays: 45 }
+  3: { minPerformanceScore: 72, minTenureGameDays: 12 },
+  4: { minPerformanceScore: 75, minTenureGameDays: 18 },
+  5: { minPerformanceScore: 78, minTenureGameDays: 25 },
+  6: { minPerformanceScore: 82, minTenureGameDays: 35 },
+  7: { minPerformanceScore: 85, minTenureGameDays: 45 },
+  8: { minPerformanceScore: 88, minTenureGameDays: 60 }
 };
 
 function parseCriteria(raw: unknown, nextLevel: number): Phase1PromotionCriteria {
@@ -223,10 +226,10 @@ export class CareerService {
           eventType: CareerEventType.PROMOTED,
           roleTitleSnapshot: nextRole.title,
           levelSnapshot: nextRole.level,
-          unitNameSnapshot: employee.organisationUnit.name,
+          unitNameSnapshot: employee.organisationUnit.code,
           salarySnapshot: approvedSalary,
           effectiveGameDay: currentGameDay,
-          notes: `Promoted from ${employee.jobRole.title} to ${nextRole.title}.`
+          notes: `Promoted from ${employee.jobRole.title} to ${nextRole.title} (${nextRole.gradeLevel} grade).`
         }
       });
 

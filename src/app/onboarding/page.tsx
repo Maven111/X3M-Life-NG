@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import {
   User,
@@ -17,7 +16,7 @@ import {
   Shuffle,
   RotateCcw
 } from 'lucide-react';
-import { Button, Alert, Badge, BrandLogo } from '@/components/ui';
+import { Button, Alert, Badge, BrandLogo, PulsatingXBackground } from '@/components/ui';
 import { LogoutButton } from '@/components/auth/LogoutButton';
 import {
   ACCESSORY_OPTIONS,
@@ -48,7 +47,7 @@ import {
   type SkinToneValue,
   type TopKeyValue
 } from '@/config/character-options';
-import type { FBXStudioAnim } from '@/components/onboarding/CharacterStudioFBX';
+import { CharacterStudioFBX, type FBXStudioAnim } from '@/components/onboarding/CharacterStudioFBX';
 import {
   AccessoryVisual,
   BottomVisual,
@@ -58,27 +57,6 @@ import {
   ShoeVisual,
   TopVisual
 } from '@/components/onboarding/CustomizationVisuals';
-
-const CharacterStudioFBX = dynamic(
-  () => import('@/components/onboarding/CharacterStudioFBX').then((mod) => mod.CharacterStudioFBX),
-  {
-    ssr: false,
-    loading: () => (
-      <div
-        className="w-full h-[470px] lg:h-full lg:min-h-[580px] rounded-[24px] border border-brand-white/12 flex flex-col items-center justify-center text-brand-white"
-        style={{
-          background:
-            'radial-gradient(ellipse 85% 65% at 50% 30%, #2C1C1F 0%, #191B22 55%, #111318 100%)'
-        }}
-      >
-        <div className="w-10 h-10 border-[3px] border-brand-white/20 border-t-tertiary rounded-full animate-spin" />
-        <p className="mt-3 text-xs font-display font-bold text-brand-white/85">
-          Initializing X3M 3D Studio...
-        </p>
-      </div>
-    )
-  }
-);
 
 type StudioTab = 'identity' | 'look' | 'hair' | 'wardrobe' | 'track';
 type LookSubTab = 'body' | 'face';
@@ -179,6 +157,11 @@ export default function OnboardingPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [studioMounted, setStudioMounted] = useState(false);
+
+  useEffect(() => {
+    setStudioMounted(true);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -330,7 +313,14 @@ export default function OnboardingPage() {
       router.push('/dashboard');
       router.refresh();
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unexpected error while saving profile.');
+      const msg = err instanceof Error ? err.message : '';
+      const isNetworkError =
+        err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(msg);
+      setErrorMsg(
+        isNetworkError
+          ? 'Cannot reach the X3M server right now. Please check your connection or refresh and try again.'
+          : msg || 'Unexpected error while saving profile.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -346,8 +336,18 @@ export default function OnboardingPage() {
 
   if (loadingOptions) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-brand-charcoal text-brand-white p-6">
-        <div className="text-center space-y-3 max-w-md">
+      <div className="relative min-h-screen w-full overflow-hidden flex items-center justify-center bg-brand-charcoal text-brand-white p-6">
+        {/* Signature X3M Lagos Studio Ambient Glow matching onboarding theme */}
+        <div
+          className="pointer-events-none fixed inset-0"
+          style={{
+            background:
+              'radial-gradient(ellipse 68% 52% at 14% 12%, rgba(211,47,47,0.34) 0%, transparent 65%), radial-gradient(ellipse 60% 50% at 88% 18%, rgba(249,168,37,0.22) 0%, transparent 60%), radial-gradient(ellipse 65% 48% at 50% 96%, rgba(183,28,28,0.24) 0%, transparent 65%)'
+          }}
+          aria-hidden="true"
+        />
+        <PulsatingXBackground variant="dark" />
+        <div className="relative z-10 text-center space-y-3 max-w-md">
           <div className="w-10 h-10 mx-auto border-4 border-brand-white/20 border-t-primary rounded-full animate-spin" />
           <div className="space-y-1">
             <h1 className="text-xl sm:text-2xl font-display font-extrabold tracking-tight text-brand-white">
@@ -383,10 +383,12 @@ export default function OnboardingPage() {
         aria-hidden="true"
       />
 
-      {/* Minimal Brand Header */}
-      <header className="relative z-10 w-full max-w-[1360px] mx-auto px-4 sm:px-7 pt-5 pb-2 flex items-center justify-between gap-4">
-        <BrandLogo size="md" variant="light" className="sm:h-11" />
-        <LogoutButton />
+      {/* Minimal Brand Header — 6th 48px grid box from left/right (240px) & 2nd box from top (48px..96px) on desktop */}
+      <header className="relative z-10 w-full px-4 sm:px-8 lg:px-[240px] pt-5 lg:pt-[48px] pb-2 lg:pb-0">
+        <div className="h-[48px] flex items-center justify-between gap-4">
+          <BrandLogo size="md" variant="light" className="sm:h-11" />
+          <LogoutButton />
+        </div>
       </header>
 
       {/* UNIQUE SINGLE-MODAL X3M STUDIO */}
@@ -410,39 +412,54 @@ export default function OnboardingPage() {
         <div className="rounded-[28px] bg-surface/95 backdrop-blur-xl border border-brand-white/20 shadow-elevation-5 p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
           {/* LEFT COLUMN (5/12): X3M 3D FBX Character Turntable */}
           <div className="lg:col-span-5 flex flex-col">
-            <CharacterStudioFBX
-              displayName={displayName}
-              gender={genderPresentation}
-              skinTone={skinTone}
-              build={build}
-              height={height}
-              face={face}
-              hairstyle={hairstyle}
-              topKey={topKey}
-              bottomKey={bottomKey}
-              shoeKey={shoeKey}
-              headwear={headwear}
-              outfitColor={outfitColor}
-              secondColor={secondColor}
-              fabric={fabric}
-              accessories={accessories}
-              trackName={selectedTrack?.name}
-              activeAnim={activeAnim}
-              cameraFocus={
-                (activeTab === 'look' && lookSubTab === 'face') ||
-                (activeTab === 'wardrobe' && wardrobeSubTab === 'accessories')
-                  ? 'face'
-                  : activeTab === 'hair' ||
-                      (activeTab === 'wardrobe' && wardrobeSubTab === 'headwear')
-                    ? 'head'
-                    : 'full'
-              }
-              onToggleAnim={() =>
-                setActiveAnim((prev) => (prev === 'Idle' ? 'Walking' : 'Idle'))
-              }
-              onRandomize={handleRandomize}
-              onTagClick={handleTagClick}
-            />
+            {studioMounted ? (
+              <CharacterStudioFBX
+                displayName={displayName}
+                gender={genderPresentation}
+                skinTone={skinTone}
+                build={build}
+                height={height}
+                face={face}
+                hairstyle={hairstyle}
+                topKey={topKey}
+                bottomKey={bottomKey}
+                shoeKey={shoeKey}
+                headwear={headwear}
+                outfitColor={outfitColor}
+                secondColor={secondColor}
+                fabric={fabric}
+                accessories={accessories}
+                trackName={selectedTrack?.name}
+                activeAnim={activeAnim}
+                cameraFocus={
+                  (activeTab === 'look' && lookSubTab === 'face') ||
+                  (activeTab === 'wardrobe' && wardrobeSubTab === 'accessories')
+                    ? 'face'
+                    : activeTab === 'hair' ||
+                        (activeTab === 'wardrobe' && wardrobeSubTab === 'headwear')
+                      ? 'head'
+                      : 'full'
+                }
+                onToggleAnim={() =>
+                  setActiveAnim((prev) => (prev === 'Idle' ? 'Walking' : 'Idle'))
+                }
+                onRandomize={handleRandomize}
+                onTagClick={handleTagClick}
+              />
+            ) : (
+              <div
+                className="w-full h-[470px] lg:h-full lg:min-h-[580px] rounded-[24px] border border-brand-white/12 flex flex-col items-center justify-center text-brand-white"
+                style={{
+                  background:
+                    'radial-gradient(ellipse 85% 65% at 50% 30%, #2C1C1F 0%, #191B22 55%, #111318 100%)'
+                }}
+              >
+                <div className="w-10 h-10 border-[3px] border-brand-white/20 border-t-tertiary rounded-full animate-spin" />
+                <p className="mt-3 text-xs font-display font-bold text-brand-white/85">
+                  Initializing X3M 3D Studio...
+                </p>
+              </div>
+            )}
           </div>
 
           {/* RIGHT COLUMN (7/12): Horizontal X3M Brand Tabs + Visual Customization Deck */}
@@ -1092,7 +1109,7 @@ export default function OnboardingPage() {
                         Select Your Track.
                       </h2>
                       <Badge variant="primary" size="sm">
-                        Level 1
+                        Ignite Grade
                       </Badge>
                     </div>
 

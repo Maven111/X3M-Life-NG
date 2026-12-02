@@ -16,6 +16,20 @@ export async function middleware(request: NextRequest) {
     return response;
   }
 
+  const pathname = request.nextUrl.pathname;
+  const protectedPrefixes = ['/dashboard', '/onboarding', '/agency', '/office'];
+  const isProtectedPath = protectedPrefixes.some((prefix) => pathname.startsWith(prefix));
+  const authPaths = ['/auth', '/login', '/register'];
+  const isAuthPath = authPaths.includes(pathname);
+  const hasSupabaseCookie = request.cookies
+    .getAll()
+    .some((cookie) => cookie.name.startsWith('sb-'));
+
+  // Skip expensive remote Supabase getUser() round-trips on public pages or cookie-less auth pages
+  if (!isProtectedPath && !(isAuthPath && hasSupabaseCookie)) {
+    return response;
+  }
+
   const supabase = createServerClient(supabaseUrl, supabaseAnonKey, {
     cookies: {
       get(name: string) {
@@ -60,21 +74,15 @@ export async function middleware(request: NextRequest) {
 
   const { data: { user } } = await supabase.auth.getUser();
 
-  // Guard protected game & onboarding routes if user is not authenticated
-  const protectedPrefixes = ['/dashboard', '/onboarding', '/agency', '/office'];
-  const isProtectedPath = protectedPrefixes.some((prefix) => request.nextUrl.pathname.startsWith(prefix));
-
   if (isProtectedPath && !user) {
     const redirectUrl = request.nextUrl.clone();
     redirectUrl.pathname = '/auth';
     redirectUrl.searchParams.set('mode', 'login');
-    redirectUrl.searchParams.set('redirectedFrom', request.nextUrl.pathname);
+    redirectUrl.searchParams.set('redirectedFrom', pathname);
     return NextResponse.redirect(redirectUrl);
   }
 
   // Redirect already-authenticated users away from auth pages
-  const authPaths = ['/auth', '/login', '/register'];
-  const isAuthPath = authPaths.includes(request.nextUrl.pathname);
   if (isAuthPath && user) {
     const redirectUrl = request.nextUrl.clone();
     redirectUrl.pathname = '/dashboard';
@@ -88,13 +96,9 @@ export async function middleware(request: NextRequest) {
 export const config = {
   matcher: [
     /*
-     * Match all request paths except for the ones starting with:
-     * - _next/static (static files)
-     * - _next/image (image optimization files)
-     * - favicon.ico (favicon file)
-     * - api/assets (streaming raw 3D assets)
+     * Match page routes only; skip static files, images, and API routes (API handlers verify auth directly).
      */
-    '/((?!_next/static|_next/image|favicon.ico|api/assets).*)'
+    '/((?!_next/static|_next/image|favicon.ico|api/).*)'
   ]
 };
 

@@ -5,7 +5,7 @@
 // Phase 1 Scope:
 //   1. Player identity & character profiles (players, player_profiles)
 //   2. Organisation structure (organisation_units: BU1, BU2, BU3, Finance, HR)
-//   3. Career tracks, provisional 5-level roles & fictional game salary bands
+//   3. Career tracks, 8-grade level roles & fictional game salary bands
 //      (career_tracks, salary_bands, job_roles)
 //   4. Employment records & career history (employees, career_histories)
 //
@@ -158,6 +158,7 @@ model JobRole {
   careerTrackId     String      @map("career_track_id") @db.Uuid
   careerTrack       CareerTrack @relation(fields: [careerTrackId], references: [id], onDelete: Restrict)
   level             Int
+  gradeLevel        String      @default("Ignite") @map("grade_level") @db.VarChar(64)
   title             String      @db.VarChar(100)
   description       String
   salaryBandId      String      @map("salary_band_id") @db.Uuid
