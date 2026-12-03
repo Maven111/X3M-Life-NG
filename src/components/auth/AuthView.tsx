@@ -119,7 +119,8 @@ export function AuthView({ initialMode = 'register', initialError = null }: Auth
         return;
       }
 
-      // 2. Register with Supabase Auth, storing Name + Username in user metadata
+      // 2. Register with Supabase Auth, storing Name + First Name + Username in user metadata
+      const firstName = trimmedName.split(/\s+/)[0] || normalizedUsername;
       const supabase = createBrowserSupabaseClient();
       const { data, error } = await supabase.auth.signUp({
         email: email.trim(),
@@ -128,6 +129,7 @@ export function AuthView({ initialMode = 'register', initialError = null }: Auth
           emailRedirectTo: `${window.location.origin}/auth/callback`,
           data: {
             full_name: trimmedName,
+            first_name: firstName,
             username: normalizedUsername
           }
         }

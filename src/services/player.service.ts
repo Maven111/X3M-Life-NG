@@ -1,6 +1,7 @@
 import { randomInt } from 'crypto';
 import { prisma } from '@/lib/prisma';
 import { CareerEventType, EmploymentStatus, OrganisationUnitType } from '@prisma/client';
+import { buildOfferLetterNotificationData } from './notification.service';
 
 export interface AuthUserIdentity {
   id: string;
@@ -503,6 +504,26 @@ export class PlayerService {
             salarySnapshot: startingSalary,
             effectiveGameDay: 1,
             notes: `Joined X3M Ideas as ${entryRole.title} (${entryRole.gradeLevel} grade); assigned to ${orgUnit.name}.`
+          }
+        });
+
+        const offerData = buildOfferLetterNotificationData({
+          playerName: player.fullName || profile.displayName,
+          jobTitle: entryRole.title,
+          businessUnit: orgUnit.name,
+          careerLevel: entryRole.gradeLevel,
+          salary: startingSalary,
+          hiredAt: employee.hiredAt
+        });
+
+        await tx.notification.create({
+          data: {
+            playerId: player.id,
+            type: offerData.type,
+            title: offerData.title,
+            message: offerData.message,
+            payload: offerData.payload,
+            isRead: false
           }
         });
 
