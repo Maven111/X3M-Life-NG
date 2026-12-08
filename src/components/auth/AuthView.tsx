@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Eye, EyeOff } from 'lucide-react';
-import { Card, Button, Alert, BrandLogo } from '@/components/ui';
+import { Card, Button, Alert, BrandLogo, PulsatingXBackground } from '@/components/ui';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 
 export type AuthMode = 'register' | 'login';
@@ -119,7 +119,8 @@ export function AuthView({ initialMode = 'register', initialError = null }: Auth
         return;
       }
 
-      // 2. Register with Supabase Auth, storing Name + Username in user metadata
+      // 2. Register with Supabase Auth, storing Name + First Name + Username in user metadata
+      const firstName = trimmedName.split(/\s+/)[0] || normalizedUsername;
       const supabase = createBrowserSupabaseClient();
       const { data, error } = await supabase.auth.signUp({
         email: email.trim(),
@@ -128,6 +129,7 @@ export function AuthView({ initialMode = 'register', initialError = null }: Auth
           emailRedirectTo: `${window.location.origin}/auth/callback`,
           data: {
             full_name: trimmedName,
+            first_name: firstName,
             username: normalizedUsername
           }
         }
@@ -135,6 +137,14 @@ export function AuthView({ initialMode = 'register', initialError = null }: Auth
 
       if (error) {
         setErrorMsg(error.message);
+        return;
+      }
+
+      // Supabase returns empty identities without error when re-signing up an already-registered confirmed email
+      if (Array.isArray(data.user?.identities) && data.user.identities.length === 0) {
+        setErrorMsg(
+          'An account with this email already exists. Please use Clock In with your original password, or click Forgot password? to reset it.'
+        );
         return;
       }
 
@@ -196,6 +206,7 @@ export function AuthView({ initialMode = 'register', initialError = null }: Auth
     <div className="min-h-screen w-full flex items-center justify-center p-4 bg-background text-foreground relative overflow-hidden">
       <div className="absolute top-1/4 -left-24 w-96 h-96 bg-primary/10 rounded-full blur-3xl pointer-events-none" />
       <div className="absolute bottom-1/4 -right-24 w-96 h-96 bg-secondary/10 rounded-full blur-3xl pointer-events-none" />
+      <PulsatingXBackground variant="light" />
 
       <Card
         variant="elevated"

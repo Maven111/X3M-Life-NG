@@ -42,50 +42,50 @@ const TRACK_TILES: TrackTile[] = [
     code: 'COPYWRITING',
     name: 'Copywriting',
     shortName: 'Copy',
-    entryTitle: 'Graduate Copywriter',
+    entryTitle: 'Copywriter',
     topTitle: 'Creative Director (Copy)',
     sampleBrief: 'Pitch a punchy Lagos billboard & radio tagline for a fintech launch before 5:00 PM.',
-    salaryHint: '₦120k – ₦200k / mo (Entry Game Band)',
+    salaryHint: '₦150k – ₦230k / mo (Ignite Grade)',
     icon: PenTool
   },
   {
     code: 'ART_DIRECTION',
     name: 'Art Direction',
     shortName: 'Art Dir.',
-    entryTitle: 'Graduate Art Director',
+    entryTitle: 'Art Director',
     topTitle: 'Creative Director (Art)',
     sampleBrief: 'Direct the visual moodboard & key visual system for an integrated brand campaign.',
-    salaryHint: '₦120k – ₦200k / mo (Entry Game Band)',
+    salaryHint: '₦150k – ₦230k / mo (Ignite Grade)',
     icon: Palette
   },
   {
     code: 'BRAND_STRATEGY',
     name: 'Brand Strategy',
     shortName: 'Strategy',
-    entryTitle: 'Graduate Strategy Analyst',
-    topTitle: 'Strategy Director',
+    entryTitle: 'Brand Strategist',
+    topTitle: 'Strategy Director (Brand)',
     sampleBrief: 'Uncover the core Nigerian consumer insight that wins the agency pitch room.',
-    salaryHint: '₦120k – ₦200k / mo (Entry Game Band)',
+    salaryHint: '₦150k – ₦230k / mo (Ignite Grade)',
     icon: Compass
   },
   {
     code: 'DIGITAL_STRATEGY',
     name: 'Digital Strategy',
     shortName: 'Digital',
-    entryTitle: 'Graduate Digital Analyst',
-    topTitle: 'Head of Digital Strategy',
+    entryTitle: 'Digital Strategist',
+    topTitle: 'Strategy Director (Digital)',
     sampleBrief: 'Architect a high-conversion social & paid digital rollout across channels.',
-    salaryHint: '₦120k – ₦200k / mo (Entry Game Band)',
+    salaryHint: '₦150k – ₦230k / mo (Ignite Grade)',
     icon: TrendingUp
   },
   {
     code: 'BRAND_MANAGEMENT',
     name: 'Brand Management',
     shortName: 'Accounts',
-    entryTitle: 'Graduate Account Executive',
-    topTitle: 'Group Account Director',
+    entryTitle: 'Brand Executive',
+    topTitle: 'Account Director',
     sampleBrief: 'Keep demanding clients happy, align BU1–BU3 creatives, and deliver on deadline.',
-    salaryHint: '₦120k – ₦200k / mo (Entry Game Band)',
+    salaryHint: '₦150k – ₦230k / mo (Ignite Grade)',
     icon: Briefcase
   }
 ];

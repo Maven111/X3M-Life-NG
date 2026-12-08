@@ -25,10 +25,15 @@ export async function GET() {
       );
     }
 
-    const player = await PlayerService.ensureAndGetPlayer(extractAuthIdentity(user));
+    const authIdentity = extractAuthIdentity(user);
+    const player = await PlayerService.ensureAndGetPlayer(authIdentity);
 
     const activeEmployee = player.employees?.[0] ?? null;
     const needsOnboarding = !player.profile || !activeEmployee;
+    const fallbackUsername =
+      player.username ||
+      authIdentity.username ||
+      (user.email ? user.email.split('@')[0] : null);
 
     return NextResponse.json({
       authenticated: true,
@@ -41,7 +46,7 @@ export async function GET() {
         ? {
             id: player.id,
             fullName: player.fullName,
-            username: player.username,
+            username: fallbackUsername,
             status: player.status,
             profile: player.profile,
             employee: activeEmployee

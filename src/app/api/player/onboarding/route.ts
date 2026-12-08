@@ -3,14 +3,12 @@ import { z } from 'zod';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { PlayerService, extractAuthIdentity } from '@/services/player.service';
 import {
-  ACCESSORY_VALUES,
   DEFAULT_CHARACTER_APPEARANCE,
-  ENTRY_BUSINESS_UNIT_CODES,
   GENDER_VALUES,
   HAIRSTYLE_VALUES,
   OUTFIT_COLOR_VALUES,
-  OUTFIT_VALUES,
-  SKIN_TONE_VALUES
+  SKIN_TONE_VALUES,
+  TOP_VALUES
 } from '@/config/character-options';
 
 export const dynamic = 'force-dynamic';
@@ -20,13 +18,10 @@ const OnboardingPayloadSchema = z.object({
   genderPresentation: z.enum(GENDER_VALUES).default(DEFAULT_CHARACTER_APPEARANCE.genderPresentation),
   skinTone: z.enum(SKIN_TONE_VALUES).default(DEFAULT_CHARACTER_APPEARANCE.skinTone),
   hairstyle: z.enum(HAIRSTYLE_VALUES).default(DEFAULT_CHARACTER_APPEARANCE.hairstyle),
-  outfitKey: z.enum(OUTFIT_VALUES).default(DEFAULT_CHARACTER_APPEARANCE.outfitKey),
+  outfitKey: z.enum(TOP_VALUES).default(DEFAULT_CHARACTER_APPEARANCE.topKey),
   outfitColor: z.enum(OUTFIT_COLOR_VALUES).default(DEFAULT_CHARACTER_APPEARANCE.outfitColor),
-  accessories: z.array(z.enum(ACCESSORY_VALUES)).max(4).default([]),
-  careerTrackCode: z.string().trim().min(2).max(32),
-  organisationUnitCode: z
-    .enum(ENTRY_BUSINESS_UNIT_CODES)
-    .default(DEFAULT_CHARACTER_APPEARANCE.organisationUnitCode)
+  accessories: z.array(z.string().trim().min(1).max(64)).max(24).default([]),
+  careerTrackCode: z.string().trim().min(2).max(32)
 });
 
 /**
@@ -63,13 +58,20 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const message = err instanceof Error ? err.message : 'Failed to complete onboarding';
-    const status =
-      message.includes('already been completed') ? 409 :
-      message.includes('Invalid') ? 400 : 500;
+    const rawMessage = err instanceof Error ? err.message : '';
+    console.error('[API /api/player/onboarding] Error:', err);
 
-    console.error('[API /api/player/onboarding] Error:', message);
-    return NextResponse.json({ error: message }, { status });
+    if (rawMessage.includes('already been completed')) {
+      return NextResponse.json({ error: rawMessage }, { status: 409 });
+    }
+    if (rawMessage.startsWith('Invalid or inactive career track:')) {
+      return NextResponse.json({ error: rawMessage }, { status: 400 });
+    }
+
+    return NextResponse.json(
+      { error: 'Unable to complete onboarding right now. Please try again in a moment.' },
+      { status: 500 }
+    );
   }
 }
 

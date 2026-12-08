@@ -1,5 +1,7 @@
+import { randomInt } from 'crypto';
 import { prisma } from '@/lib/prisma';
 import { CareerEventType, EmploymentStatus, OrganisationUnitType } from '@prisma/client';
+import { buildOfferLetterNotificationData } from './notification.service';
 
 export interface AuthUserIdentity {
   id: string;
@@ -53,6 +55,13 @@ export interface CompleteOnboardingInput {
  * - All onboarding writes execute atomically inside a single `prisma.$transaction`.
  */
 export class PlayerService {
+  private static onboardingOptionsCache: {
+    data: Awaited<ReturnType<typeof PlayerService.fetchOnboardingOptionsFromDb>>;
+    expiresAt: number;
+  } | null = null;
+
+  private static readonly ONBOARDING_OPTIONS_TTL_MS = 5 * 60 * 1000;
+
   /**
    * Fetch a player's full Phase 1 record by verified Supabase Auth user ID.
    */
@@ -116,11 +125,28 @@ export class PlayerService {
       };
     }
 
+    const pendingAuthClaim = await prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT id::text AS id
+      FROM auth.users
+      WHERE deleted_at IS NULL
+        AND LOWER(raw_user_meta_data->>'username') = ${normalized}
+      LIMIT 1
+    `;
+
+    if (pendingAuthClaim.length > 0) {
+      return {
+        available: false,
+        normalized,
+        reason: 'That username is already taken. Please choose another.'
+      };
+    }
+
     return { available: true, normalized };
   }
 
   /**
    * Server-only helper to resolve a player's email snapshot from a username for login.
+   * Falls back to `auth.users` metadata for recently registered accounts awaiting first sync.
    * Never expose the returned email to unauthenticated clients.
    */
   public static async findEmailByUsername(rawUsername: string): Promise<string | null> {
@@ -137,16 +163,40 @@ export class PlayerService {
       select: { emailSnapshot: true }
     });
 
-    return player?.emailSnapshot ?? null;
+    if (player?.emailSnapshot) {
+      return player.emailSnapshot;
+    }
+
+    const authRows = await prisma.$queryRaw<Array<{ email: string | null }>>`
+      SELECT email
+      FROM auth.users
+      WHERE deleted_at IS NULL
+        AND LOWER(raw_user_meta_data->>'username') = ${normalized}
+      ORDER BY created_at DESC
+      LIMIT 1
+    `;
+
+    return authRows[0]?.email ?? null;
   }
 
   /**
-   * Ensure a base `Player` record exists and return the full hydrated player record
-   * in a single database round-trip.
+   * Ensure a base `Player` record exists and return the full hydrated player record.
+   * Uses a fast read-only lookup first to avoid unnecessary write locks on every render.
    */
   public static async ensureAndGetPlayer(authUser: AuthUserIdentity) {
     const normalizedUsername = normalizeUsername(authUser.username);
     const trimmedName = authUser.fullName?.trim() || null;
+
+    const existing = await PlayerService.getPlayerByAuthId(authUser.id);
+    const needsSync =
+      !existing ||
+      (authUser.email != null && existing.emailSnapshot !== authUser.email) ||
+      (trimmedName != null && existing.fullName !== trimmedName) ||
+      (normalizedUsername != null && existing.username !== normalizedUsername);
+
+    if (!needsSync && existing) {
+      return existing;
+    }
 
     return await prisma.player.upsert({
       where: { supabaseAuthId: authUser.id },
@@ -205,9 +255,27 @@ export class PlayerService {
   }
 
   /**
-   * Load configurable onboarding options directly from PostgreSQL (no hardcoded titles or salary bands).
+   * Load configurable onboarding options from PostgreSQL with a 5-minute in-memory TTL cache
+   * so repeated visits to `/onboarding` do not incur remote database latency.
    */
   public static async getOnboardingOptions() {
+    const now = Date.now();
+    if (
+      PlayerService.onboardingOptionsCache &&
+      PlayerService.onboardingOptionsCache.expiresAt > now
+    ) {
+      return PlayerService.onboardingOptionsCache.data;
+    }
+
+    const data = await PlayerService.fetchOnboardingOptionsFromDb();
+    PlayerService.onboardingOptionsCache = {
+      data,
+      expiresAt: now + PlayerService.ONBOARDING_OPTIONS_TTL_MS
+    };
+    return data;
+  }
+
+  private static async fetchOnboardingOptionsFromDb() {
     const [tracks, businessUnits] = await Promise.all([
       prisma.careerTrack.findMany({
         where: { isActive: true },
@@ -238,6 +306,7 @@ export class PlayerService {
           ? {
               title: t.jobRoles[0].title,
               level: t.jobRoles[0].level,
+              gradeLevel: t.jobRoles[0].gradeLevel,
               description: t.jobRoles[0].description,
               salaryBand: {
                 minSalary: t.jobRoles[0].salaryBand.minSalary,
@@ -257,142 +326,227 @@ export class PlayerService {
 
   /**
    * Complete character creation & entry-level recruitment atomically.
-   * Creates Player (if needed), PlayerProfile, Level-1 Employee, and initial HIRED CareerHistory.
+   * Performs read-only catalog & BU headcount lookups before the transaction so
+   * only atomic writes run inside `prisma.$transaction`.
    */
   public static async completeOnboarding(
     authUser: AuthUserIdentity,
     input: CompleteOnboardingInput
   ) {
-    return await prisma.$transaction(async (tx) => {
-      // 1. Ensure Player row
-      const normalizedUsername = normalizeUsername(authUser.username);
-      const trimmedName = authUser.fullName?.trim() || null;
-
-      const player = await tx.player.upsert({
-        where: { supabaseAuthId: authUser.id },
-        update: {
-          emailSnapshot: authUser.email ?? undefined,
-          ...(trimmedName ? { fullName: trimmedName } : {}),
-          ...(normalizedUsername ? { username: normalizedUsername } : {}),
-          lastSeenAt: new Date()
-        },
-        create: {
-          supabaseAuthId: authUser.id,
-          fullName: trimmedName,
-          username: normalizedUsername,
-          emailSnapshot: authUser.email ?? null,
-          lastSeenAt: new Date()
-        },
+    // 1. Read-only lookups in parallel outside the transaction to minimize lock/round-trip time
+    const [track, activeBusinessUnits, roleHeadcounts] = await Promise.all([
+      prisma.careerTrack.findUnique({
+        where: { code: input.careerTrackCode, isActive: true },
         include: {
-          profile: true,
-          employees: { where: { isCurrent: true } }
-        }
-      });
-
-      if (player.profile && player.employees.length > 0) {
-        throw new Error('Player onboarding has already been completed.');
-      }
-
-      // 2. Resolve selected Career Track & its Level-1 Entry Role (with fictional Salary Band)
-      const track = await tx.careerTrack.findUnique({
-        where: { code: input.careerTrackCode, isActive: true }
-      });
-      if (!track) {
-        throw new Error(`Invalid or inactive career track: ${input.careerTrackCode}`);
-      }
-
-      const entryRole = await tx.jobRole.findUnique({
-        where: {
-          careerTrackId_level: {
-            careerTrackId: track.id,
-            level: 1
+          jobRoles: {
+            where: { level: 1 },
+            include: { salaryBand: true },
+            take: 1
           }
-        },
-        include: { salaryBand: true }
-      });
-      if (!entryRole) {
-        throw new Error(`Entry-level role not configured for track: ${track.code}`);
-      }
-
-      // 3. Resolve Business Unit (BU1, BU2, or BU3)
-      const requestedUnitCode = input.organisationUnitCode || 'BU1';
-      const orgUnit = await tx.organisationUnit.findFirst({
+        }
+      }),
+      prisma.organisationUnit.findMany({
         where: {
-          code: requestedUnitCode,
           isActive: true,
           unitType: OrganisationUnitType.BUSINESS_UNIT
-        }
-      });
-      if (!orgUnit) {
-        throw new Error(`Invalid business unit assignment: ${requestedUnitCode}`);
-      }
-
-      // 4. Create PlayerProfile (if not already present)
-      const profile = player.profile
-        ? player.profile
-        : await tx.playerProfile.create({
-            data: {
-              playerId: player.id,
-              displayName: input.displayName.trim(),
-              genderPresentation: input.genderPresentation,
-              avatarModelKey: 'player-character',
-              skinTone: input.skinTone,
-              hairstyle: input.hairstyle,
-              outfitKey: input.outfitKey,
-              outfitColor: input.outfitColor ?? 'x3m_crimson',
-              accessories: input.accessories ?? []
-            }
-          });
-
-      // 5. Create Entry-Level Employee spell (always starts at Level 1 min fictional salary)
-      const startingSalary = entryRole.salaryBand.minSalary;
-      const employee = await tx.employee.create({
-        data: {
-          playerId: player.id,
-          organisationUnitId: orgUnit.id,
-          careerTrackId: track.id,
-          jobRoleId: entryRole.id,
-          currentSalary: startingSalary,
-          status: EmploymentStatus.PROBATION,
-          isCurrent: true,
-          hiredGameDay: 1
         },
-        include: {
-          organisationUnit: true,
-          jobRole: {
-            include: {
-              careerTrack: true,
-              salaryBand: true
-            }
+        orderBy: { code: 'asc' }
+      }),
+      prisma.employee.groupBy({
+        by: ['organisationUnitId', 'careerTrackId'],
+        where: { isCurrent: true },
+        _count: { _all: true }
+      })
+    ]);
+
+    if (!track) {
+      throw new Error(`Invalid or inactive career track: ${input.careerTrackCode}`);
+    }
+
+    const entryRole = track.jobRoles[0];
+    if (!entryRole) {
+      throw new Error(`Entry-level role not configured for track: ${track.code}`);
+    }
+
+    if (activeBusinessUnits.length === 0) {
+      throw new Error('No active business units are configured for placement.');
+    }
+
+    // Build per-BU role headcounts; Brand Management deliberately trails other roles by >= 2 in a BU
+    const brandMgmtTrackId = track.code === 'BRAND_MANAGEMENT' ? track.id : null;
+
+    const unitMetrics = activeBusinessUnits.map((u) => {
+      const unitRows = roleHeadcounts.filter((r) => r.organisationUnitId === u.id);
+      let brandMgmtCount = 0;
+      let maxOtherRoleCount = 0;
+      let otherRolesTotal = 0;
+
+      for (const r of unitRows) {
+        if (brandMgmtTrackId && r.careerTrackId === brandMgmtTrackId) {
+          brandMgmtCount += r._count._all;
+        } else {
+          otherRolesTotal += r._count._all;
+          if (r._count._all > maxOtherRoleCount) {
+            maxOtherRoleCount = r._count._all;
           }
         }
-      });
-
-      // 6. Append initial HIRED CareerHistory snapshot
-      const historyEntry = await tx.careerHistory.create({
-        data: {
-          employeeId: employee.id,
-          eventType: CareerEventType.HIRED,
-          roleTitleSnapshot: entryRole.title,
-          levelSnapshot: entryRole.level,
-          unitNameSnapshot: orgUnit.name,
-          salarySnapshot: startingSalary,
-          effectiveGameDay: 1,
-          notes: `Joined X3M Ideas as ${entryRole.title} in ${orgUnit.name}.`
-        }
-      });
+      }
 
       return {
-        player: {
-          id: player.id,
-          supabaseAuthId: player.supabaseAuthId,
-          status: player.status
-        },
-        profile,
-        employee,
-        historyEntry
+        unit: u,
+        brandMgmtCount,
+        maxOtherRoleCount,
+        otherRolesTotal,
+        totalCount: brandMgmtCount + otherRolesTotal
       };
     });
+
+    let candidateUnits: typeof activeBusinessUnits;
+
+    if (track.code === 'BRAND_MANAGEMENT') {
+      // Prefer BUs where Brand Management trails the highest other role count by at least 2 (-2 rule)
+      const trailingEligible = unitMetrics.filter(
+        (m) => m.brandMgmtCount <= m.maxOtherRoleCount - 2
+      );
+
+      if (trailingEligible.length > 0) {
+        const minBm = Math.min(...trailingEligible.map((m) => m.brandMgmtCount));
+        candidateUnits = trailingEligible
+          .filter((m) => m.brandMgmtCount <= minBm + 1)
+          .map((m) => m.unit);
+      } else {
+        // Bootstrap fallback when no BU has >=2 in another role yet: lowest Brand Management, then highest other roles
+        const minBm = Math.min(...unitMetrics.map((m) => m.brandMgmtCount));
+        const leastBm = unitMetrics.filter((m) => m.brandMgmtCount === minBm);
+        const maxOther = Math.max(...leastBm.map((m) => m.otherRolesTotal));
+        candidateUnits = leastBm
+          .filter((m) => m.otherRolesTotal === maxOther)
+          .map((m) => m.unit);
+      }
+    } else {
+      const minHeadcount = Math.min(...unitMetrics.map((m) => m.totalCount));
+      candidateUnits = unitMetrics
+        .filter((m) => m.totalCount <= minHeadcount + 1)
+        .map((m) => m.unit);
+    }
+
+    const pool = candidateUnits.length > 0 ? candidateUnits : activeBusinessUnits;
+    const orgUnit = pool[randomInt(pool.length)];
+    const startingSalary = entryRole.salaryBand.minSalary;
+
+    // 2. Atomic all-or-nothing writes inside a single transaction (15s timeout for remote DB latency)
+    return await prisma.$transaction(
+      async (tx) => {
+        const normalizedUsername = normalizeUsername(authUser.username);
+        const trimmedName = authUser.fullName?.trim() || null;
+
+        const player = await tx.player.upsert({
+          where: { supabaseAuthId: authUser.id },
+          update: {
+            emailSnapshot: authUser.email ?? undefined,
+            ...(trimmedName ? { fullName: trimmedName } : {}),
+            ...(normalizedUsername ? { username: normalizedUsername } : {}),
+            lastSeenAt: new Date()
+          },
+          create: {
+            supabaseAuthId: authUser.id,
+            fullName: trimmedName,
+            username: normalizedUsername,
+            emailSnapshot: authUser.email ?? null,
+            lastSeenAt: new Date()
+          },
+          include: {
+            profile: true,
+            employees: { where: { isCurrent: true } }
+          }
+        });
+
+        if (player.profile && player.employees.length > 0) {
+          throw new Error('Player onboarding has already been completed.');
+        }
+
+        const profile = player.profile
+          ? player.profile
+          : await tx.playerProfile.create({
+              data: {
+                playerId: player.id,
+                displayName: input.displayName.trim(),
+                genderPresentation: input.genderPresentation,
+                avatarModelKey: 'player-character',
+                skinTone: input.skinTone,
+                hairstyle: input.hairstyle,
+                outfitKey: input.outfitKey,
+                outfitColor: input.outfitColor ?? 'x3m_crimson',
+                accessories: input.accessories ?? []
+              }
+            });
+
+        const employee = await tx.employee.create({
+          data: {
+            playerId: player.id,
+            organisationUnitId: orgUnit.id,
+            careerTrackId: track.id,
+            jobRoleId: entryRole.id,
+            currentSalary: startingSalary,
+            status: EmploymentStatus.PROBATION,
+            isCurrent: true,
+            hiredGameDay: 1
+          }
+        });
+
+        const historyEntry = await tx.careerHistory.create({
+          data: {
+            employeeId: employee.id,
+            eventType: CareerEventType.HIRED,
+            roleTitleSnapshot: entryRole.title,
+            levelSnapshot: entryRole.level,
+            unitNameSnapshot: orgUnit.code,
+            salarySnapshot: startingSalary,
+            effectiveGameDay: 1,
+            notes: `Joined X3M Ideas as ${entryRole.title} (${entryRole.gradeLevel} grade); assigned to ${orgUnit.name}.`
+          }
+        });
+
+        const offerData = buildOfferLetterNotificationData({
+          playerName: player.fullName || profile.displayName,
+          jobTitle: entryRole.title,
+          businessUnit: orgUnit.name,
+          careerLevel: entryRole.gradeLevel,
+          salary: startingSalary,
+          hiredAt: employee.hiredAt
+        });
+
+        await tx.notification.create({
+          data: {
+            playerId: player.id,
+            type: offerData.type,
+            title: offerData.title,
+            message: offerData.message,
+            payload: offerData.payload,
+            isRead: false
+          }
+        });
+
+        return {
+          player: {
+            id: player.id,
+            supabaseAuthId: player.supabaseAuthId,
+            status: player.status
+          },
+          profile,
+          employee: {
+            ...employee,
+            organisationUnit: orgUnit,
+            jobRole: {
+              ...entryRole,
+              careerTrack: track
+            }
+          },
+          historyEntry
+        };
+      },
+      { maxWait: 10000, timeout: 15000 }
+    );
   }
 }
 

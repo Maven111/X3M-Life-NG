@@ -1,10 +1,11 @@
 import React from 'react';
-import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { PlayerService } from '@/services/player.service';
-import { Card, Badge, Button, BrandLogo } from '@/components/ui';
+import { NotificationService } from '@/services/notification.service';
+import { Card, Badge, BrandLogo } from '@/components/ui';
 import { LogoutButton } from '@/components/auth/LogoutButton';
+import { NotificationCenter } from '@/components/notifications/NotificationCenter';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,7 +16,7 @@ export default async function DashboardPage() {
   } = await supabase.auth.getUser();
 
   if (!user) {
-    redirect('/login?redirectedFrom=/dashboard');
+    redirect('/auth?mode=login&redirectedFrom=/dashboard');
   }
 
   const player = await PlayerService.ensureAndGetPlayer({ id: user.id, email: user.email });
@@ -24,6 +25,18 @@ export default async function DashboardPage() {
   if (!player.profile || !employee) {
     redirect('/onboarding');
   }
+
+  await NotificationService.ensureOfferLetterForPlayer({
+    playerId: player.id,
+    playerName: player.fullName || player.profile.displayName,
+    jobTitle: employee.jobRole.title,
+    businessUnit: employee.organisationUnit.name,
+    careerLevel: employee.jobRole.gradeLevel,
+    salary: employee.currentSalary,
+    hiredAt: employee.hiredAt
+  });
+
+  const notifications = await NotificationService.listForPlayer(player.id);
 
   return (
     <div className="min-h-screen bg-background text-foreground p-6">
@@ -43,9 +56,7 @@ export default async function DashboardPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <Link href="/preview">
-              <Button variant="tonal" size="sm">3D Character Preview</Button>
-            </Link>
+            <NotificationCenter initialNotifications={notifications} />
             <LogoutButton />
           </div>
         </div>
@@ -60,7 +71,7 @@ export default async function DashboardPage() {
               {employee.jobRole.careerTrack.name}
             </div>
             <div className="mt-2">
-              <Badge variant="primary" size="sm">Level {employee.jobRole.level}</Badge>
+              <Badge variant="primary" size="sm">{employee.jobRole.gradeLevel}</Badge>
             </div>
           </Card>
 
@@ -70,9 +81,6 @@ export default async function DashboardPage() {
             </div>
             <div className="text-lg font-bold font-heading text-foreground mt-1">
               ₦{employee.currentSalary.toLocaleString()}/mo
-            </div>
-            <div className="text-xs text-surface-foreground/65 mt-1 font-body">
-              Band: ₦{employee.jobRole.salaryBand.minSalary.toLocaleString()} – ₦{employee.jobRole.salaryBand.maxSalary.toLocaleString()}
             </div>
           </Card>
 
@@ -84,34 +92,8 @@ export default async function DashboardPage() {
               <Badge variant="success" size="md">{employee.status}</Badge>
               <Badge variant="default" size="sm">Score: {Math.round(employee.performanceScore)}%</Badge>
             </div>
-            <div className="text-xs text-surface-foreground/65 mt-2 font-body">
-              Unit: {employee.organisationUnit.code} · Day {employee.hiredGameDay}
-            </div>
           </Card>
         </div>
-
-        {/* Character Profile Details */}
-        <Card variant="outlined">
-          <h2 className="text-base font-bold font-heading mb-3 text-foreground">Character Profile</h2>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 text-sm font-body">
-            <div>
-              <span className="block text-xs text-surface-foreground/60">Presentation</span>
-              <span className="font-medium capitalize">{player.profile.genderPresentation.replace('_', ' ')}</span>
-            </div>
-            <div>
-              <span className="block text-xs text-surface-foreground/60">Outfit</span>
-              <span className="font-medium capitalize">{player.profile.outfitKey.replace('_', ' ')}</span>
-            </div>
-            <div>
-              <span className="block text-xs text-surface-foreground/60">Skin Tone</span>
-              <span className="font-medium capitalize">{player.profile.skinTone.replace('_', ' ')}</span>
-            </div>
-            <div>
-              <span className="block text-xs text-surface-foreground/60">Hairstyle</span>
-              <span className="font-medium capitalize">{player.profile.hairstyle.replace('_', ' ')}</span>
-            </div>
-          </div>
-        </Card>
 
         {/* Career History */}
         <Card variant="elevated" elevation="elevation-1">
@@ -126,7 +108,7 @@ export default async function DashboardPage() {
                   <div className="flex items-center gap-2">
                     <Badge variant="info" size="sm">{entry.eventType}</Badge>
                     <span className="text-sm font-semibold font-heading text-foreground">
-                      {entry.roleTitleSnapshot} (Level {entry.levelSnapshot})
+                      {entry.roleTitleSnapshot}
                     </span>
                   </div>
                   {entry.notes && (
@@ -135,7 +117,7 @@ export default async function DashboardPage() {
                 </div>
                 <div className="text-right text-xs text-surface-foreground/70 font-body">
                   <div className="font-semibold text-foreground">₦{entry.salarySnapshot.toLocaleString()}/mo</div>
-                  <div>{entry.unitNameSnapshot} · Day {entry.effectiveGameDay}</div>
+                  <div>{entry.unitNameSnapshot.replace(/^Business Unit\s+/i, 'BU')} · Day {entry.effectiveGameDay}</div>
                 </div>
               </div>
             ))}

@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
+import { Readable } from 'stream';
+
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
 
 /**
  * Asset Streaming Route Handler for Next.js
@@ -26,7 +30,8 @@ export async function GET(
     }
 
     const stat = fs.statSync(filePath);
-    const fileStream = fs.createReadStream(filePath);
+    const nodeStream = fs.createReadStream(filePath);
+    const webStream = Readable.toWeb(nodeStream) as unknown as ReadableStream;
 
     // Set appropriate content type
     let contentType = 'application/octet-stream';
@@ -35,10 +40,11 @@ export async function GET(
     else if (filePath.endsWith('.glb')) contentType = 'model/gltf-binary';
     else if (filePath.endsWith('.gltf')) contentType = 'model/gltf+json';
 
-    return new NextResponse(fileStream as unknown as ReadableStream, {
+    return new NextResponse(webStream, {
       headers: {
         'Content-Type': contentType,
         'Content-Length': stat.size.toString(),
+        'Accept-Ranges': 'bytes',
         'Cache-Control': 'public, max-age=31536000, immutable'
       }
     });

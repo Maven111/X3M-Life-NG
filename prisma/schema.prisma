@@ -5,7 +5,7 @@
 // Phase 1 Scope:
 //   1. Player identity & character profiles (players, player_profiles)
 //   2. Organisation structure (organisation_units: BU1, BU2, BU3, Finance, HR)
-//   3. Career tracks, provisional 5-level roles & fictional game salary bands
+//   3. Career tracks, 8-grade level roles & fictional game salary bands
 //      (career_tracks, salary_bands, job_roles)
 //   4. Employment records & career history (employees, career_histories)
 //
@@ -63,6 +63,12 @@ enum CareerEventType {
   REHIRED
 }
 
+enum NotificationType {
+  OFFER_LETTER
+  HR_NOTICE
+  SYSTEM
+}
+
 // ------------------------------------------------------------------------------
 // Domain 1: Player Identity & Character Profiles
 // ------------------------------------------------------------------------------
@@ -79,8 +85,9 @@ model Player {
   createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz
   updatedAt      DateTime     @updatedAt @map("updated_at") @db.Timestamptz
 
-  profile   PlayerProfile?
-  employees Employee[]
+  profile       PlayerProfile?
+  employees     Employee[]
+  notifications Notification[]
 
   @@map("players")
 }
@@ -158,6 +165,7 @@ model JobRole {
   careerTrackId     String      @map("career_track_id") @db.Uuid
   careerTrack       CareerTrack @relation(fields: [careerTrackId], references: [id], onDelete: Restrict)
   level             Int
+  gradeLevel        String      @default("Ignite") @map("grade_level") @db.VarChar(64)
   title             String      @db.VarChar(100)
   description       String
   salaryBandId      String      @map("salary_band_id") @db.Uuid
@@ -217,4 +225,24 @@ model CareerHistory {
 
   @@index([employeeId, effectiveAt(sort: Desc)])
   @@map("career_histories")
+}
+
+// ------------------------------------------------------------------------------
+// Domain 5: Player Notifications & Official HR Offer Letters
+// ------------------------------------------------------------------------------
+
+model Notification {
+  id        String           @id @default(uuid()) @db.Uuid
+  playerId  String           @map("player_id") @db.Uuid
+  player    Player           @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  type      NotificationType @default(SYSTEM)
+  title     String           @db.VarChar(140)
+  message   String
+  payload   Json?            @db.JsonB
+  isRead    Boolean          @default(false) @map("is_read")
+  readAt    DateTime?        @map("read_at") @db.Timestamptz
+  createdAt DateTime         @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([playerId, isRead, createdAt(sort: Desc)])
+  @@map("notifications")
 }
