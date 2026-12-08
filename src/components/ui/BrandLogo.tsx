@@ -8,7 +8,7 @@ export interface BrandLogoProps {
 
 /**
  * Official X3M Ideas Brand Logo Component
- * - variant="default": Assets/Brand/X3M-Logo.png (for light M3 surfaces)
+ * - variant="default": public/images/x3m-logo-email.png (16KB optimized logo for light M3 surfaces)
  * - variant="light": public/images/x3m-logo-light.png (white/silver wordmark for dark cinematic surfaces)
  * Preserves original aspect ratio strictly (object-contain, height-constrained only).
  */
@@ -21,7 +21,7 @@ export function BrandLogo({ size = 'md', variant = 'default', className = '' }: 
   const src =
     variant === 'light'
       ? '/images/x3m-logo-light.png'
-      : '/api/assets/Brand/X3M-Logo.png';
+      : '/images/x3m-logo-email.png';
 
   return (
     <img

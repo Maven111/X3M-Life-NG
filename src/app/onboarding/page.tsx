@@ -16,7 +16,8 @@ import {
   Shuffle,
   RotateCcw
 } from 'lucide-react';
-import { Button, Alert, Badge, BrandLogo, PulsatingXBackground } from '@/components/ui';
+import { Button, Alert, Badge, BrandLogo } from '@/components/ui';
+import { PulsatingXBackground } from '@/components/ui/PulsatingXBackground';
 import { LogoutButton } from '@/components/auth/LogoutButton';
 import {
   ACCESSORY_OPTIONS,
@@ -310,7 +311,7 @@ export default function OnboardingPage() {
         return;
       }
 
-      router.push('/dashboard');
+      router.push('/office?arrive=1');
       router.refresh();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : '';
@@ -578,7 +579,7 @@ export default function OnboardingPage() {
                     </div>
 
                     <div className="p-3.5 rounded-xl bg-tertiary/10 border border-tertiary/35 text-xs font-body text-foreground font-bold">
-                      HR will automatically assign you to BU1, BU2, or BU3 when you join X3M Ideas.
+                      HR will automatically assign you to BU1, BU2, BU3, or BU4 when you join X3M Ideas.
                     </div>
                   </div>
                 )}

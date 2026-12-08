@@ -58,11 +58,15 @@ export default function ResetPasswordPage() {
 
     setLoading(true);
     try {
-      const supabase = createBrowserSupabaseClient();
-      const { error } = await supabase.auth.updateUser({ password });
+      const res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password })
+      });
 
-      if (error) {
-        setErrorMsg(error.message);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Unable to update password.');
         return;
       }
 
@@ -72,7 +76,11 @@ export default function ResetPasswordPage() {
         router.refresh();
       }, 1200);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to update password.');
+      setErrorMsg(
+        err instanceof Error && err.message !== 'Failed to fetch'
+          ? err.message
+          : 'Unable to reach the app server. Please try again.'
+      );
     } finally {
       setLoading(false);
     }

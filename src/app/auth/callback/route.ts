@@ -50,7 +50,7 @@ export async function GET(request: NextRequest) {
         try {
           const player = await PlayerService.ensureAndGetPlayer(authIdentity);
           const needsOnboarding = !player.profile || !player.employees.length;
-          return NextResponse.redirect(`${origin}${needsOnboarding ? '/onboarding' : '/dashboard'}`);
+          return NextResponse.redirect(`${origin}${needsOnboarding ? '/onboarding' : '/office?arrive=1'}`);
         } catch (dbErr) {
           console.error('[Auth Callback] Player sync error:', dbErr);
           // Session is already established in cookies; send user to /onboarding to retry cleanly

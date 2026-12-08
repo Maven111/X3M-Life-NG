@@ -6,7 +6,7 @@ export const dynamic = 'force-dynamic';
 /**
  * GET /api/onboarding/options
  * Returns active career tracks (with Level-1 role titles & fictional game salary bands)
- * and Business Units (BU1, BU2, BU3) from PostgreSQL.
+ * and Business Units (BU1, BU2, BU3, BU4) from PostgreSQL.
  */
 export async function GET() {
   try {

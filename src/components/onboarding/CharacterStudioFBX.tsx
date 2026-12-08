@@ -1856,7 +1856,8 @@ function FBXPlayerRig({
     }
 
     if (groupRef.current && headBoneRef.current && headAnchorRef.current) {
-      groupRef.current.updateMatrixWorld(true);
+      groupRef.current.updateWorldMatrix(true, false);
+      headBoneRef.current.updateWorldMatrix(true, false);
       invRootMatrix.current.copy(groupRef.current.matrixWorld).invert();
       headBoneRef.current.getWorldPosition(worldPos.current);
       headBoneRef.current.getWorldQuaternion(worldQuat.current);
@@ -2062,8 +2063,9 @@ export function CharacterStudioFBX({
       <div className="absolute inset-0 z-0">
         <Canvas
           shadows
-          dpr={[1, 2]}
+          dpr={[1, 1.5]}
           camera={{ position: [0, 1.15, 3.05], fov: 42, near: 0.05, far: 500 }}
+          gl={{ antialias: true, powerPreference: 'high-performance' }}
           className="w-full h-full cursor-grab active:cursor-grabbing"
         >
           <ambientLight intensity={0.95} />
@@ -2108,6 +2110,8 @@ export function CharacterStudioFBX({
           </group>
 
           <ContactShadows
+            frames={1}
+            resolution={256}
             position={[0, 0.015, 0]}
             opacity={0.6}
             scale={3.0}

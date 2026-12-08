@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { createServerSupabaseClient } from '@/lib/supabase/server';
+import { createServerSupabaseClient, invalidateServerUserCache } from '@/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
 
@@ -10,6 +10,10 @@ export const dynamic = 'force-dynamic';
 export async function POST() {
   try {
     const supabase = createServerSupabaseClient();
+    const {
+      data: { session }
+    } = await supabase.auth.getSession();
+    invalidateServerUserCache(session?.access_token);
     await supabase.auth.signOut();
     return NextResponse.json({ success: true });
   } catch (err) {

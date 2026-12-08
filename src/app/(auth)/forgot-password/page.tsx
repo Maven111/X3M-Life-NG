@@ -3,7 +3,6 @@
 import React, { useState } from 'react';
 import Link from 'next/link';
 import { Card, Button, Alert, BrandLogo } from '@/components/ui';
-import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('');
@@ -18,19 +17,25 @@ export default function ForgotPasswordPage() {
 
     try {
       const trimmedEmail = email.trim();
-      const supabase = createBrowserSupabaseClient();
-      const { error } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
-        redirectTo: `${window.location.origin}/auth/callback?next=/reset-password`
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: trimmedEmail })
       });
 
-      if (error) {
-        setErrorMsg(error.message);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Unable to send password reset email.');
         return;
       }
 
       setSentToEmail(trimmedEmail);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to send password reset email.');
+      setErrorMsg(
+        err instanceof Error && err.message !== 'Failed to fetch'
+          ? err.message
+          : 'Unable to reach the app server. Ensure the server is running and try again.'
+      );
     } finally {
       setLoading(false);
     }
@@ -93,15 +98,15 @@ export default function ForgotPasswordPage() {
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold uppercase tracking-wider text-surface-foreground/80 mb-1.5 font-heading">
-                Email Address
+                Email Address or Username
               </label>
               <input
-                type="email"
+                type="text"
                 required
-                autoComplete="email"
+                autoComplete="username"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
+                placeholder="you@example.com or username"
                 className="w-full px-4 py-2.5 rounded-m3-md bg-surface-container text-foreground border border-outline/40 focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none transition-all text-sm font-body"
               />
             </div>

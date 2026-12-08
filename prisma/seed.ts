@@ -2,7 +2,7 @@
  * X3M Ideas: Agency Life Simulation — Phase 1 Foundational Seed Script
  *
  * Seeds:
- *   - 5 Organisation Units (BU1, BU2, BU3, Finance, HR)
+ *   - 6 Organisation Units (BU1, BU2, BU3, BU4, Finance, HR)
  *   - 5 Career Tracks (Copywriting, Art Direction, Brand Strategy, Digital Strategy, Brand Management)
  *   - 8 Fictional Game Salary Bands (Whole Naira INTEGER, starting at ₦150,000 for Ignite grade;
  *     explicitly fictional game values — NOT actual X3M Ideas employee salaries)
@@ -14,7 +14,16 @@
  * Run with: node --env-file=.env.local prisma/seed.ts
  */
 
-import { PrismaClient, OrganisationUnitType } from '@prisma/client';
+import {
+  PrismaClient,
+  OrganisationUnitType,
+  BriefCategory,
+  BriefFormat,
+  BriefStatus,
+  EvaluationMethod,
+  MarketplaceCategory,
+  Prisma
+} from '@prisma/client';
 
 const prisma = new PrismaClient();
 
@@ -36,6 +45,12 @@ const ORGANISATION_UNITS = [
     name: 'Business Unit 3',
     unitType: OrganisationUnitType.BUSINESS_UNIT,
     description: 'Cross-functional client business unit driving integrated regional and digital-first campaigns.'
+  },
+  {
+    code: 'BU4',
+    name: 'Business Unit 4',
+    unitType: OrganisationUnitType.BUSINESS_UNIT,
+    description: 'Cross-functional client business unit driving experiential activations, sponsorships, and emerging growth brands.'
   },
   {
     code: 'FINANCE',
@@ -313,6 +328,536 @@ async function main() {
   }
   console.log(`[Seed] Upserted ${roleCount} job roles across 8 grade levels.`);
   console.log('[Seed] Phase 1 foundational seed completed successfully.');
+
+  // ============================================================================
+  // Phase 2 MVP Seed: Game Settings, Briefs + Questions, and Marketplace Items
+  // ============================================================================
+
+  const GAME_SETTINGS: Array<{ key: string; value: Prisma.InputJsonValue; description: string }> = [
+    {
+      key: 'clock.work_hours',
+      value: { startHour: 9, endHour: 18, accelerationMultiplier: 2.0 },
+      description: 'Agency work hours (09:00-18:00) and 2x simulation time multiplier.'
+    },
+    {
+      key: 'payroll.cycle_days',
+      value: { paydayDayOfMonth: 25, daysPerMonth: 30 },
+      description: 'Monthly salary payday (25th of each 30-day game month).'
+    },
+    {
+      key: 'hr.warning_thresholds',
+      value: { informalWarningBelowScore: 55, formalWarningAfterWarnings: 2, terminationAfterWarnings: 3 },
+      description: 'Configurable HR performance & warning escalation thresholds.'
+    },
+    {
+      key: 'absence.grace_hours',
+      value: { graceGameHours: 6 },
+      description: 'Grace window in game hours before missed deadline penalties trigger.'
+    }
+  ];
+
+  for (const setting of GAME_SETTINGS) {
+    await prisma.gameSetting.upsert({
+      where: { key: setting.key },
+      update: { value: setting.value, description: setting.description },
+      create: setting
+    });
+  }
+  console.log(`[Seed] Upserted ${GAME_SETTINGS.length} game settings.`);
+
+  interface SeedQuestion {
+    orderIndex: number;
+    prompt: string;
+    options: Array<{ key: string; label: string }>;
+    correctOptionKey: string;
+    explanation: string;
+    points: number;
+  }
+
+  interface SeedBrief {
+    slug: string;
+    category: BriefCategory;
+    trackCode: string | null;
+    minLevel: number;
+    title: string;
+    introduction: string;
+    instructions: string;
+    format: BriefFormat;
+    evaluationMethod: EvaluationMethod;
+    difficulty: number;
+    baseReward: number;
+    xpReward: number;
+    deadlineGameHours: number;
+    rubricSnapshot?: Prisma.InputJsonValue;
+    referenceSnapshot?: string;
+    questions?: SeedQuestion[];
+  }
+
+  const PHASE2_BRIEFS: SeedBrief[] = [
+    {
+      slug: 'lagos-pitch-etiquette',
+      category: BriefCategory.GENERAL,
+      trackCode: null,
+      minLevel: 1,
+      title: 'Lagos Pitch Room Readiness',
+      introduction:
+        'A prospective fintech client is visiting the X3M Ideas Lagos office at 10:00 AM. Every Ignite associate needs to know how our business units collaborate before stepping into a pitch.',
+      instructions: 'Answer all 3 agency-readiness questions accurately before the clock runs out.',
+      format: BriefFormat.MULTIPLE_CHOICE,
+      evaluationMethod: EvaluationMethod.OBJECTIVE_DETERMINISTIC,
+      difficulty: 1,
+      baseReward: 15000,
+      xpReward: 20,
+      deadlineGameHours: 12,
+      questions: [
+        {
+          orderIndex: 1,
+          prompt: 'When a client requests an unexpected scope addition 24 hours before pitch day, who should align the timeline and commercial impact first?',
+          options: [
+            { key: 'A', label: 'Brand Management (Accounts) coordinating with the BU team' },
+            { key: 'B', label: 'Send an unapproved quote directly from Copywriting' },
+            { key: 'C', label: 'Ignore the request until after the pitch' }
+          ],
+          correctOptionKey: 'A',
+          explanation: 'Brand Management owns client communication and protects team capacity before creatives commit.',
+          points: 34
+        },
+        {
+          orderIndex: 2,
+          prompt: 'What makes a creative brief truly ready for Copywriters and Art Directors to start concepting?',
+          options: [
+            { key: 'A', label: 'A 40-page spreadsheet with no target audience' },
+            { key: 'B', label: 'A clear single-minded proposition, target audience insight, and measurable objective' },
+            { key: 'C', label: 'Just the client logo and font file' }
+          ],
+          correctOptionKey: 'B',
+          explanation: 'Great creative work starts from one sharp consumer insight and a single-minded proposition.',
+          points: 33
+        },
+        {
+          orderIndex: 3,
+          prompt: 'If you spot a factual error in a campaign deck right before client presentation, what is the right X3M move?',
+          options: [
+            { key: 'A', label: 'Stay quiet so nobody delays the meeting' },
+            { key: 'B', label: 'Flag it immediately and constructively with your BU lead so it gets fixed before the client sees it' },
+            { key: 'C', label: 'Wait until the client points it out' }
+          ],
+          correctOptionKey: 'B',
+          explanation: 'Catching issues early protects the agency reputation and builds trust across your Business Unit.',
+          points: 33
+        }
+      ]
+    },
+    {
+      slug: 'x3m-culture-sprint',
+      category: BriefCategory.GENERAL,
+      trackCode: null,
+      minLevel: 1,
+      title: 'Friday Deadline Crunch',
+      introduction:
+        'It is 2:00 PM on Thursday in your Business Unit, and two deliverables are due before TGIT kicks off.',
+      instructions: 'Choose the smartest agency decision for each workplace scenario.',
+      format: BriefFormat.SCENARIO_DECISION,
+      evaluationMethod: EvaluationMethod.OBJECTIVE_DETERMINISTIC,
+      difficulty: 1,
+      baseReward: 18000,
+      xpReward: 25,
+      deadlineGameHours: 10,
+      questions: [
+        {
+          orderIndex: 1,
+          prompt: 'Your teammate in Art Direction is blocked waiting on copy headlines while you still have 40% of your deck left. What do you do?',
+          options: [
+            { key: 'A', label: 'Share draft headlines now so they can start layout while you polish the deck' },
+            { key: 'B', label: 'Wait until every single slide is 100% done before sharing anything' },
+            { key: 'C', label: 'Leave it until Monday morning' }
+          ],
+          correctOptionKey: 'A',
+          explanation: 'Parallel collaboration keeps the whole Business Unit moving on tight agency timelines.',
+          points: 50
+        },
+        {
+          orderIndex: 2,
+          prompt: 'A senior director gives tough, direct feedback on your first concept. How should you respond?',
+          options: [
+            { key: 'A', label: 'Take notes, ask clarifying questions, and iterate fast on the insight' },
+            { key: 'B', label: 'Resubmit the exact same draft without changes' },
+            { key: 'C', label: 'Avoid feedback sessions on the next brief' }
+          ],
+          correctOptionKey: 'A',
+          explanation: 'Cannes-winning work comes from fast, ego-free iteration on sharp critique.',
+          points: 50
+        }
+      ]
+    },
+    {
+      slug: 'fintech-billboard-tagline',
+      category: BriefCategory.ROLE_SPECIFIC,
+      trackCode: 'COPYWRITING',
+      minLevel: 1,
+      title: 'Third Mainland Fintech Launch',
+      introduction:
+        'A fast-growing Nigerian mobile banking app wants a bold launch billboard on Third Mainland Bridge targeting young hustlers and freelancers.',
+      instructions:
+        'Write 2 punchy billboard headlines (max 8 words each) plus a 2-sentence rationale explaining why they resonate in Lagos.',
+      format: BriefFormat.CREATIVE_SUBMISSION,
+      evaluationMethod: EvaluationMethod.SUBJECTIVE_AI_RUBRIC,
+      difficulty: 1,
+      baseReward: 25000,
+      xpReward: 35,
+      deadlineGameHours: 16,
+      rubricSnapshot: {
+        criteria: [
+          { name: 'Clarity & Punch', weight: 35, description: 'Short, memorable billboard-friendly wording (readable in 3 seconds).' },
+          { name: 'Nigerian Cultural Resonance', weight: 35, description: 'Authentic tone without forced slang; speaks to Lagos hustle & speed.' },
+          { name: 'Strategic Rationale', weight: 30, description: 'Clear link between headline and fintech user benefit.' }
+        ],
+        maxScore: 100
+      },
+      referenceSnapshot: 'Evaluate brevity (<=8 words per headline), emotional truth around instant payments/trust, and clear audience rationale.'
+    },
+    {
+      slug: 'telecom-key-visual-concept',
+      category: BriefCategory.ROLE_SPECIFIC,
+      trackCode: 'ART_DIRECTION',
+      minLevel: 1,
+      title: 'Youth Data Campaign Key Visual',
+      introduction:
+        'A major Nigerian telecoms brand is launching a night-streaming & creators data bundle for Gen-Z across Lagos, Abuja, and Port Harcourt.',
+      instructions:
+        'Describe your Key Visual concept in 1–2 paragraphs: composition, colour palette, lighting, typography style, and central visual metaphor.',
+      format: BriefFormat.CREATIVE_SUBMISSION,
+      evaluationMethod: EvaluationMethod.SUBJECTIVE_AI_RUBRIC,
+      difficulty: 1,
+      baseReward: 25000,
+      xpReward: 35,
+      deadlineGameHours: 16,
+      rubricSnapshot: {
+        criteria: [
+          { name: 'Visual Concept Strength', weight: 40, description: 'Distinctive, stop-scrolling central visual idea.' },
+          { name: 'Craft & Art Direction Detail', weight: 35, description: 'Specific palette, lighting, framing, and typography choices.' },
+          { name: 'Audience Fit', weight: 25, description: 'Feels fresh and authentic to Nigerian Gen-Z creators.' }
+        ],
+        maxScore: 100
+      },
+      referenceSnapshot: 'Look for cohesive art direction vocabulary (focal point, contrast, palette, type hierarchy) tailored to Nigerian youth culture.'
+    },
+    {
+      slug: 'fmcg-consumer-insight',
+      category: BriefCategory.ROLE_SPECIFIC,
+      trackCode: 'BRAND_STRATEGY',
+      minLevel: 1,
+      title: 'Malt Beverage Repositioning Insight',
+      introduction:
+        'A heritage malt drink has flat awareness among 22–32 urban professionals who now associate it only with childhood.',
+      instructions:
+        'Propose 1 sharp consumer insight, 1 brand positioning statement, and 1 single-minded creative proposition to win back young adults.',
+      format: BriefFormat.SHORT_WRITTEN,
+      evaluationMethod: EvaluationMethod.SUBJECTIVE_AI_RUBRIC,
+      difficulty: 1,
+      baseReward: 25000,
+      xpReward: 35,
+      deadlineGameHours: 16,
+      rubricSnapshot: {
+        criteria: [
+          { name: 'Human Insight Depth', weight: 40, description: 'Reveals a genuine tension or cultural truth, not just a product feature.' },
+          { name: 'Positioning Clarity', weight: 30, description: 'Differentiates clearly for 22-32 urban Nigerians.' },
+          { name: 'Creative Springboard', weight: 30, description: 'Gives Copy & Art teams a motivating proposition.' }
+        ],
+        maxScore: 100
+      },
+      referenceSnapshot: 'Strong answers uncover an adult occasion/tension (e.g. post-work recharge, earned celebration) and translate it into a crisp proposition.'
+    },
+    {
+      slug: 'social-launch-funnel',
+      category: BriefCategory.ROLE_SPECIFIC,
+      trackCode: 'DIGITAL_STRATEGY',
+      minLevel: 1,
+      title: 'Creators-First Digital Launch',
+      introduction:
+        'An e-commerce fashion marketplace wants 50,000 app installs in Lagos within 30 days on a lean paid + creator budget.',
+      instructions:
+        'Outline a 3-stage digital funnel (Awareness, Consideration, Conversion), recommended channels (TikTok/IG/Search), and the key metric you will track at each stage.',
+      format: BriefFormat.SHORT_WRITTEN,
+      evaluationMethod: EvaluationMethod.SUBJECTIVE_AI_RUBRIC,
+      difficulty: 1,
+      baseReward: 25000,
+      xpReward: 35,
+      deadlineGameHours: 16,
+      rubricSnapshot: {
+        criteria: [
+          { name: 'Full-Funnel Structure', weight: 35, description: 'Logical flow from reach/creators to retargeting & app install.' },
+          { name: 'Channel & Format Fit', weight: 35, description: 'Smart use of Nigerian creator ecosystems, IG Reels/TikTok, and paid social.' },
+          { name: 'Measurable KPIs', weight: 30, description: 'Appropriate metrics per stage (reach/views, CTR/engagement, CPI/installs).' }
+        ],
+        maxScore: 100
+      },
+      referenceSnapshot: 'Look for aligned funnel stages, realistic Nigerian social channels, and stage-appropriate KPIs like CPM, CTR, and CPI.'
+    },
+    {
+      slug: 'client-scope-alignment',
+      category: BriefCategory.ROLE_SPECIFIC,
+      trackCode: 'BRAND_MANAGEMENT',
+      minLevel: 1,
+      title: 'Managing Pre-Pitch Scope Creep',
+      introduction:
+        'A key telecoms client emails at 5:30 PM asking for 3 extra video edits by tomorrow morning without adjusting the approved budget or timeline.',
+      instructions:
+        'Draft a polite, firm, solutions-oriented client email response and list 2 internal alignment steps you will take with your Business Unit.',
+      format: BriefFormat.SHORT_WRITTEN,
+      evaluationMethod: EvaluationMethod.SUBJECTIVE_AI_RUBRIC,
+      difficulty: 1,
+      baseReward: 25000,
+      xpReward: 35,
+      deadlineGameHours: 16,
+      rubricSnapshot: {
+        criteria: [
+          { name: 'Client Diplomacy & Clarity', weight: 40, description: 'Warm, confident tone that protects the relationship while setting clear scope boundaries.' },
+          { name: 'Constructive Options', weight: 35, description: 'Offers practical trade-offs (e.g., phased delivery or addendum quote).' },
+          { name: 'Internal BU Coordination', weight: 25, description: 'Protects creative team capacity and flags timeline/budget properly.' }
+        ],
+        maxScore: 100
+      },
+      referenceSnapshot: 'Strong Brand Management responses acknowledge urgency, avoid saying a flat "no" or blindly saying "yes", and propose clear phased options.'
+    }
+  ];
+
+  for (const b of PHASE2_BRIEFS) {
+    const careerTrackId = b.trackCode ? (trackMap.get(b.trackCode) ?? null) : null;
+    if (b.trackCode && !careerTrackId) {
+      throw new Error(`Missing careerTrackId for brief ${b.slug} (${b.trackCode})`);
+    }
+
+    const brief = await prisma.brief.upsert({
+      where: { slug: b.slug },
+      update: {
+        category: b.category,
+        careerTrackId,
+        minLevel: b.minLevel,
+        status: BriefStatus.ACTIVE
+      },
+      create: {
+        slug: b.slug,
+        category: b.category,
+        careerTrackId,
+        minLevel: b.minLevel,
+        status: BriefStatus.ACTIVE
+      }
+    });
+
+    const version = await prisma.briefVersion.upsert({
+      where: {
+        briefId_versionNumber: {
+          briefId: brief.id,
+          versionNumber: 1
+        }
+      },
+      update: {
+        isCurrent: true,
+        title: b.title,
+        introduction: b.introduction,
+        instructions: b.instructions,
+        format: b.format,
+        evaluationMethod: b.evaluationMethod,
+        difficulty: b.difficulty,
+        baseReward: b.baseReward,
+        xpReward: b.xpReward,
+        deadlineGameHours: b.deadlineGameHours,
+        rubricSnapshot: b.rubricSnapshot ?? Prisma.JsonNull,
+        referenceSnapshot: b.referenceSnapshot ?? null
+      },
+      create: {
+        briefId: brief.id,
+        versionNumber: 1,
+        isCurrent: true,
+        title: b.title,
+        introduction: b.introduction,
+        instructions: b.instructions,
+        format: b.format,
+        evaluationMethod: b.evaluationMethod,
+        difficulty: b.difficulty,
+        baseReward: b.baseReward,
+        xpReward: b.xpReward,
+        deadlineGameHours: b.deadlineGameHours,
+        rubricSnapshot: b.rubricSnapshot ?? Prisma.JsonNull,
+        referenceSnapshot: b.referenceSnapshot ?? null
+      }
+    });
+
+    if (b.questions?.length) {
+      for (const q of b.questions) {
+        await prisma.briefQuestion.upsert({
+          where: {
+            briefVersionId_orderIndex: {
+              briefVersionId: version.id,
+              orderIndex: q.orderIndex
+            }
+          },
+          update: {
+            prompt: q.prompt,
+            options: q.options as unknown as Prisma.InputJsonValue,
+            correctOptionKey: q.correctOptionKey,
+            explanation: q.explanation,
+            points: q.points
+          },
+          create: {
+            briefVersionId: version.id,
+            orderIndex: q.orderIndex,
+            prompt: q.prompt,
+            options: q.options as unknown as Prisma.InputJsonValue,
+            correctOptionKey: q.correctOptionKey,
+            explanation: q.explanation,
+            points: q.points
+          }
+        });
+      }
+    }
+  }
+  console.log(`[Seed] Upserted ${PHASE2_BRIEFS.length} Phase 2 briefs (versions + questions).`);
+
+  const MARKETPLACE_ITEMS: Array<{
+    slug: string;
+    name: string;
+    category: MarketplaceCategory;
+    description: string;
+    price: number;
+    resaleRateBps: number;
+    isResellable: boolean;
+    prestigeValue: number;
+    unlockRequirements?: Prisma.InputJsonValue;
+    modelAssetKey?: string;
+    isUniqueOwnership: boolean;
+  }> = [
+    {
+      slug: 'x3m-varsity-jacket',
+      name: 'X3M Lagos Varsity Jacket',
+      category: MarketplaceCategory.CLOTHING,
+      description: 'Signature crimson-and-gold studio jacket worn by agency creatives on pitch Fridays.',
+      price: 35000,
+      resaleRateBps: 7000,
+      isResellable: true,
+      prestigeValue: 15,
+      modelAssetKey: 'outfit:varsity_jacket',
+      isUniqueOwnership: true
+    },
+    {
+      slug: 'vi-executive-blazer',
+      name: 'Victoria Island Tailored Blazer',
+      category: MarketplaceCategory.CLOTHING,
+      description: 'Crisp boardroom blazer built for client presentations and senior reviews.',
+      price: 85000,
+      resaleRateBps: 7500,
+      isResellable: true,
+      prestigeValue: 30,
+      unlockRequirements: { minLevel: 2 },
+      modelAssetKey: 'outfit:executive_blazer',
+      isUniqueOwnership: true
+    },
+    {
+      slug: 'studio-anc-headphones',
+      name: 'Noise-Cancelling Studio Headphones',
+      category: MarketplaceCategory.GADGET,
+      description: 'Block out open-office buzz while crafting award-worthy decks and scripts.',
+      price: 120000,
+      resaleRateBps: 7000,
+      isResellable: true,
+      prestigeValue: 25,
+      isUniqueOwnership: true
+    },
+    {
+      slug: 'pro-creative-tablet',
+      name: 'Pro Creative Pen Tablet',
+      category: MarketplaceCategory.GADGET,
+      description: 'Ultra-responsive digital canvas for storyboards, key visuals, and rapid concepting.',
+      price: 450000,
+      resaleRateBps: 7500,
+      isResellable: true,
+      prestigeValue: 65,
+      unlockRequirements: { minLevel: 2 },
+      isUniqueOwnership: true
+    },
+    {
+      slug: 'ikoyi-coffee-pass',
+      name: 'Ikoyi Espresso Club Pass',
+      category: MarketplaceCategory.LIFESTYLE,
+      description: 'Monthly specialty coffee subscription to fuel early-morning brainstorms.',
+      price: 25000,
+      resaleRateBps: 0,
+      isResellable: false,
+      prestigeValue: 12,
+      isUniqueOwnership: false
+    },
+    {
+      slug: 'lekki-weekend-pass',
+      name: 'Lekki Waterfront Lounge Pass',
+      category: MarketplaceCategory.LIFESTYLE,
+      description: 'Unwind after a winning pitch week with Lagos sunset views and networking.',
+      price: 95000,
+      resaleRateBps: 0,
+      isResellable: false,
+      prestigeValue: 35,
+      isUniqueOwnership: false
+    },
+    {
+      slug: 'yaba-creative-loft',
+      name: 'Yaba Creative Studio Loft',
+      category: MarketplaceCategory.ACCOMMODATION,
+      description: 'Bright modern apartment minutes from Lagos tech and creative hubs.',
+      price: 1200000,
+      resaleRateBps: 8500,
+      isResellable: true,
+      prestigeValue: 150,
+      unlockRequirements: { minLevel: 3 },
+      isUniqueOwnership: true
+    },
+    {
+      slug: 'compact-city-sedan',
+      name: 'Compact Lagos City Sedan',
+      category: MarketplaceCategory.VEHICLE,
+      description: 'Air-conditioned daily driver for stress-free commutes between Ikeja and VI.',
+      price: 3500000,
+      resaleRateBps: 8000,
+      isResellable: true,
+      prestigeValue: 300,
+      unlockRequirements: { minLevel: 4 },
+      isUniqueOwnership: true
+    }
+  ];
+
+  for (const item of MARKETPLACE_ITEMS) {
+    await prisma.marketplaceItem.upsert({
+      where: { slug: item.slug },
+      update: {
+        name: item.name,
+        category: item.category,
+        description: item.description,
+        price: item.price,
+        resaleRateBps: item.resaleRateBps,
+        isResellable: item.isResellable,
+        prestigeValue: item.prestigeValue,
+        unlockRequirements: item.unlockRequirements ?? Prisma.JsonNull,
+        modelAssetKey: item.modelAssetKey ?? null,
+        isUniqueOwnership: item.isUniqueOwnership,
+        isAvailable: true
+      },
+      create: {
+        slug: item.slug,
+        name: item.name,
+        category: item.category,
+        description: item.description,
+        price: item.price,
+        resaleRateBps: item.resaleRateBps,
+        isResellable: item.isResellable,
+        prestigeValue: item.prestigeValue,
+        unlockRequirements: item.unlockRequirements ?? Prisma.JsonNull,
+        modelAssetKey: item.modelAssetKey ?? null,
+        isUniqueOwnership: item.isUniqueOwnership,
+        isAvailable: true
+      }
+    });
+  }
+  console.log(`[Seed] Upserted ${MARKETPLACE_ITEMS.length} marketplace items.`);
+  console.log('[Seed] Phase 2 MVP seed completed successfully.');
 }
 
 main()

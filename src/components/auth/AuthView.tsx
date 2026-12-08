@@ -4,7 +4,8 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Eye, EyeOff } from 'lucide-react';
-import { Card, Button, Alert, BrandLogo, PulsatingXBackground } from '@/components/ui';
+import { Card, Button, Alert, BrandLogo } from '@/components/ui';
+import { PulsatingXBackground } from '@/components/ui/PulsatingXBackground';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 
 export type AuthMode = 'register' | 'login';
@@ -78,8 +79,8 @@ export function AuthView({ initialMode = 'register', initialError = null }: Auth
         setSuccessMsg('Clocked in! Redirecting to employee onboarding...');
         router.push('/onboarding');
       } else {
-        setSuccessMsg('Welcome back! Opening your employee dashboard...');
-        router.push('/dashboard');
+        setSuccessMsg('Welcome back! Heading into the X3M Ideas office...');
+        router.push('/office?arrive=1');
       }
       router.refresh();
     } catch (err: unknown) {

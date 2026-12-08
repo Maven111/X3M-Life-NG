@@ -111,13 +111,13 @@ export function AgencyLandingLauncher({ session }: { session: LandingSessionInfo
     ? '/auth?mode=register'
     : session.needsOnboarding
       ? '/onboarding'
-      : '/dashboard';
+      : '/office?arrive=1';
 
   const primaryLabel = !session.isAuthenticated
     ? 'Apply to X3M Ideas'
     : session.needsOnboarding
       ? 'Resume Onboarding'
-      : 'Enter Agency Dashboard';
+      : 'Head into the Office';
 
   return (
     <div className="relative min-h-screen w-full overflow-x-hidden bg-brand-charcoal text-brand-white flex flex-col justify-between">
@@ -150,17 +150,6 @@ export function AgencyLandingLauncher({ session }: { session: LandingSessionInfo
               className="opacity-95 hover:opacity-100 transition-opacity drop-shadow-[0_2px_10px_rgba(0,0,0,0.45)]"
             />
           </Link>
-
-          {session.isAuthenticated && !session.needsOnboarding && (
-            <nav className="hidden md:flex items-center gap-6 text-sm font-display font-semibold">
-              <Link
-                href="/dashboard"
-                className="text-brand-white/75 hover:text-brand-white transition-colors pb-1"
-              >
-                My Desk
-              </Link>
-            </nav>
-          )}
         </div>
 
         {/* Right HUD Controls: Sign In (visitors) or User + Sign Out (authenticated) */}

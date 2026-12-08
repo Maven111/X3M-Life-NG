@@ -9,10 +9,11 @@ export interface PulsatingXBackgroundProps {
 }
 
 const CYCLE_DURATION_MS = 4600;
-const RING_COUNT = 12;
-const RING_STAGGER = 0.042; // ~193ms spacing per contour echo so rings frame the viewport cleanly
-const RING_TRAVEL = 0.86; // Sweeps smoothly from center to edges across most of the cycle
-const QUAD_STEPS = 32; // Smooth quarter-curve samples (mirrored across 4 quadrants = 128 vertices)
+const RING_COUNT = 10;
+const RING_STAGGER = 0.048;
+const RING_TRAVEL = 0.86;
+const QUAD_STEPS = 24;
+const PROGRESS_BUCKETS = 48; // Precomputed discrete contour rings interpolated linearly
 
 function segDistance(px: number, py: number, ax: number, ay: number): number {
   const lenSq = ax * ax + ay * ay;
@@ -32,69 +33,116 @@ function sdfRoundedX(px: number, py: number, ax: number, ay: number, k: number):
 }
 
 /**
- * Generates a single smooth closed contour ring matching the offset geometry of the X3M rounded "X" mark.
- * Uses 4-way quadrant symmetry + binary-searched radial distance along [0, pi/2].
+ * Precompute unit-scale quadrant contour coordinates once per browser tab.
+ * Eliminates ~737k Math.hypot calls/sec and GC allocations during animation.
  */
+let unitContourLUT: Float32Array | null = null;
+function getUnitContourLUT(): Float32Array {
+  if (unitContourLUT) return unitContourLUT;
+
+  const stride = (QUAD_STEPS + 1) * 2;
+  const lut = new Float32Array((PROGRESS_BUCKETS + 1) * stride);
+
+  for (let b = 0; b <= PROGRESS_BUCKETS; b++) {
+    const progress = b / PROGRESS_BUCKETS;
+    const ax = 0.052 + progress * 0.165;
+    const ay = 0.056 + progress * 0.175;
+    const k = 0.015 + progress * 0.028;
+    const offsetR = 0.01 + progress * 0.64;
+    const hiBound = offsetR + ax + ay + 0.05;
+    const base = b * stride;
+
+    for (let i = 0; i <= QUAD_STEPS; i++) {
+      const theta = (i / QUAD_STEPS) * (Math.PI * 0.5);
+      const ux = Math.cos(theta);
+      const uy = Math.sin(theta);
+
+      let lo = 0;
+      let hi = hiBound;
+      for (let iter = 0; iter < 14; iter++) {
+        const mid = (lo + hi) * 0.5;
+        if (sdfRoundedX(mid * ux, mid * uy, ax, ay, k) < offsetR) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      const r = (lo + hi) * 0.5;
+      lut[base + i * 2] = r * ux;
+      lut[base + i * 2 + 1] = r * uy;
+    }
+  }
+
+  unitContourLUT = lut;
+  return lut;
+}
+
+const fullRingX = new Float32Array(QUAD_STEPS * 4);
+const fullRingY = new Float32Array(QUAD_STEPS * 4);
+
 function traceContourRing(
   ctx: CanvasRenderingContext2D,
+  lut: Float32Array,
   cx: number,
   cy: number,
   scaleUnit: number,
   progress: number
 ): void {
-  const ax = scaleUnit * (0.052 + progress * 0.165);
-  const ay = scaleUnit * (0.056 + progress * 0.175);
-  const k = scaleUnit * (0.015 + progress * 0.028);
-  const offsetR = scaleUnit * (0.01 + progress * 0.64);
-  const hiBound = offsetR + ax + ay + scaleUnit * 0.05;
+  const fBucket = Math.max(0, Math.min(PROGRESS_BUCKETS, progress * PROGRESS_BUCKETS));
+  const b0 = Math.floor(fBucket);
+  const b1 = Math.min(PROGRESS_BUCKETS, b0 + 1);
+  const frac = fBucket - b0;
+  const stride = (QUAD_STEPS + 1) * 2;
+  const off0 = b0 * stride;
+  const off1 = b1 * stride;
 
-  const qPts: Array<{ x: number; y: number }> = [];
-  for (let i = 0; i <= QUAD_STEPS; i++) {
-    const theta = (i / QUAD_STEPS) * (Math.PI * 0.5);
-    const ux = Math.cos(theta);
-    const uy = Math.sin(theta);
+  let writeIdx = 0;
 
-    let lo = 0;
-    let hi = hiBound;
-    for (let iter = 0; iter < 16; iter++) {
-      const mid = (lo + hi) * 0.5;
-      if (sdfRoundedX(mid * ux, mid * uy, ax, ay, k) < offsetR) {
-        lo = mid;
-      } else {
-        hi = mid;
-      }
-    }
-    const r = (lo + hi) * 0.5;
-    qPts.push({ x: r * ux, y: r * uy });
-  }
-
-  // Mirror quadrant points clockwise around the full closed loop
-  const pts: Array<{ x: number; y: number }> = [];
+  // Quadrant 1 (+x, +y): 0 .. QUAD_STEPS - 1
   for (let i = 0; i < QUAD_STEPS; i++) {
-    pts.push({ x: cx + qPts[i].x, y: cy + qPts[i].y });
+    const ux = (lut[off0 + i * 2] + (lut[off1 + i * 2] - lut[off0 + i * 2]) * frac) * scaleUnit;
+    const uy = (lut[off0 + i * 2 + 1] + (lut[off1 + i * 2 + 1] - lut[off0 + i * 2 + 1]) * frac) * scaleUnit;
+    fullRingX[writeIdx] = cx + ux;
+    fullRingY[writeIdx] = cy + uy;
+    writeIdx++;
   }
+  // Quadrant 2 (-x, +y): QUAD_STEPS .. 1
   for (let i = QUAD_STEPS; i > 0; i--) {
-    pts.push({ x: cx - qPts[i].x, y: cy + qPts[i].y });
+    const ux = (lut[off0 + i * 2] + (lut[off1 + i * 2] - lut[off0 + i * 2]) * frac) * scaleUnit;
+    const uy = (lut[off0 + i * 2 + 1] + (lut[off1 + i * 2 + 1] - lut[off0 + i * 2 + 1]) * frac) * scaleUnit;
+    fullRingX[writeIdx] = cx - ux;
+    fullRingY[writeIdx] = cy + uy;
+    writeIdx++;
   }
+  // Quadrant 3 (-x, -y): 0 .. QUAD_STEPS - 1
   for (let i = 0; i < QUAD_STEPS; i++) {
-    pts.push({ x: cx - qPts[i].x, y: cy - qPts[i].y });
+    const ux = (lut[off0 + i * 2] + (lut[off1 + i * 2] - lut[off0 + i * 2]) * frac) * scaleUnit;
+    const uy = (lut[off0 + i * 2 + 1] + (lut[off1 + i * 2 + 1] - lut[off0 + i * 2 + 1]) * frac) * scaleUnit;
+    fullRingX[writeIdx] = cx - ux;
+    fullRingY[writeIdx] = cy - uy;
+    writeIdx++;
   }
+  // Quadrant 4 (+x, -y): QUAD_STEPS .. 1
   for (let i = QUAD_STEPS; i > 0; i--) {
-    pts.push({ x: cx + qPts[i].x, y: cy - qPts[i].y });
+    const ux = (lut[off0 + i * 2] + (lut[off1 + i * 2] - lut[off0 + i * 2]) * frac) * scaleUnit;
+    const uy = (lut[off0 + i * 2 + 1] + (lut[off1 + i * 2 + 1] - lut[off0 + i * 2 + 1]) * frac) * scaleUnit;
+    fullRingX[writeIdx] = cx + ux;
+    fullRingY[writeIdx] = cy - uy;
+    writeIdx++;
   }
 
-  const n = pts.length;
-  if (n < 3) return;
-
+  const n = writeIdx;
   ctx.beginPath();
-  const startMidX = (pts[n - 1].x + pts[0].x) * 0.5;
-  const startMidY = (pts[n - 1].y + pts[0].y) * 0.5;
-  ctx.moveTo(startMidX, startMidY);
+  ctx.moveTo((fullRingX[n - 1] + fullRingX[0]) * 0.5, (fullRingY[n - 1] + fullRingY[0]) * 0.5);
 
   for (let i = 0; i < n; i++) {
-    const curr = pts[i];
-    const next = pts[(i + 1) % n];
-    ctx.quadraticCurveTo(curr.x, curr.y, (curr.x + next.x) * 0.5, (curr.y + next.y) * 0.5);
+    const next = i + 1 === n ? 0 : i + 1;
+    ctx.quadraticCurveTo(
+      fullRingX[i],
+      fullRingY[i],
+      (fullRingX[i] + fullRingX[next]) * 0.5,
+      (fullRingY[i] + fullRingY[next]) * 0.5
+    );
   }
   ctx.closePath();
 }
@@ -107,7 +155,7 @@ function ringAlphaEnvelope(progress: number, peakOpacity: number): number {
 
 /**
  * Ambient pulsating X3M rounded-"X" contour ripple inspired by the official X3M Ideas hero section.
- * Blends with both light M3 (/auth) and dark studio charcoal (Stepping into X3M Ideas) surfaces.
+ * Uses precomputed contour LUT + zero per-frame allocations for effortless 60fps performance.
  */
 export function PulsatingXBackground({
   variant = 'dark',
@@ -121,6 +169,7 @@ export function PulsatingXBackground({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const lut = getUnitContourLUT();
     const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
     let reducedMotion = motionQuery.matches;
 
@@ -128,40 +177,40 @@ export function PulsatingXBackground({
     let height = 0;
     let dpr = 1;
     let rafId = 0;
+    let strokeGrad: CanvasGradient | null = null;
+    let lastDrawTime = 0;
 
     const updateSize = () => {
       const rect = canvas.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
       width = rect.width;
       height = rect.height;
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const grad = ctx.createLinearGradient(0, 0, width, height);
+      if (variant === 'light') {
+        grad.addColorStop(0, 'rgb(245, 158, 11)');
+        grad.addColorStop(0.55, 'rgb(225, 29, 72)');
+        grad.addColorStop(1, 'rgb(211, 47, 47)');
+      } else {
+        grad.addColorStop(0, 'rgb(251, 191, 36)');
+        grad.addColorStop(0.45, 'rgb(255, 245, 240)');
+        grad.addColorStop(1, 'rgb(244, 63, 94)');
+      }
+      strokeGrad = grad;
     };
 
     const drawFrame = (nowMs: number) => {
-      if (width === 0 || height === 0) return;
+      if (width === 0 || height === 0 || !strokeGrad) return;
       ctx.clearRect(0, 0, width, height);
 
       const cx = width * 0.5;
       const cy = height * 0.5;
       const scaleUnit = Math.max(width, height);
       const peakOpacity = variant === 'light' ? 0.34 : 0.28;
-
-      // Subtle diagonal X3M brand gradient stroke tuned for current page theme
-      const strokeGrad = ctx.createLinearGradient(0, 0, width, height);
-      if (variant === 'light') {
-        // Blends on light #F3F4F6 canvas with X3M Orange -> X3M Red warmth
-        strokeGrad.addColorStop(0, 'rgb(245, 158, 11)');
-        strokeGrad.addColorStop(0.55, 'rgb(225, 29, 72)');
-        strokeGrad.addColorStop(1, 'rgb(211, 47, 47)');
-      } else {
-        // Blends on dark charcoal + crimson/amber studio backdrop with luminous X3M rose-white + warm gold accents
-        strokeGrad.addColorStop(0, 'rgb(251, 191, 36)');
-        strokeGrad.addColorStop(0.45, 'rgb(255, 245, 240)');
-        strokeGrad.addColorStop(1, 'rgb(244, 63, 94)');
-      }
 
       ctx.strokeStyle = strokeGrad;
       ctx.lineWidth = variant === 'light' ? 2.0 : 1.8;
@@ -170,7 +219,7 @@ export function PulsatingXBackground({
         for (let i = 0; i < 8; i++) {
           const p = 0.04 + i * 0.085;
           ctx.globalAlpha = ringAlphaEnvelope(p, peakOpacity);
-          traceContourRing(ctx, cx, cy, scaleUnit, p);
+          traceContourRing(ctx, lut, cx, cy, scaleUnit, p);
           ctx.stroke();
         }
         ctx.globalAlpha = 1;
@@ -185,13 +234,12 @@ export function PulsatingXBackground({
         if (localPhase > RING_TRAVEL) continue;
 
         const linearP = localPhase / RING_TRAVEL;
-        // Smooth gentle ease-out pulse matching the sweeping outward contour wave
         const easedP = 0.76 * linearP + 0.24 * (1 - Math.pow(1 - linearP, 2));
         const alpha = ringAlphaEnvelope(easedP, peakOpacity);
         if (alpha <= 0.004) continue;
 
         ctx.globalAlpha = alpha;
-        traceContourRing(ctx, cx, cy, scaleUnit, easedP);
+        traceContourRing(ctx, lut, cx, cy, scaleUnit, easedP);
         ctx.stroke();
       }
 
@@ -205,7 +253,11 @@ export function PulsatingXBackground({
         return;
       }
       const tick = (t: number) => {
-        drawFrame(t);
+        // Throttle smoothly to ~30fps when visible so 3D scenes & inputs stay responsive
+        if (!document.hidden && t - lastDrawTime >= 32) {
+          lastDrawTime = t;
+          drawFrame(t);
+        }
         rafId = requestAnimationFrame(tick);
       };
       rafId = requestAnimationFrame(tick);

@@ -69,6 +69,137 @@ enum NotificationType {
   SYSTEM
 }
 
+enum SalaryNegotiationContext {
+  RECRUITMENT
+  PROMOTION
+  RE_EMPLOYMENT
+}
+
+enum SalaryNegotiationStatus {
+  IN_PROGRESS
+  ACCEPTED
+  REJECTED
+  EXPIRED
+}
+
+enum BriefCategory {
+  GENERAL
+  ROLE_SPECIFIC
+  RECOVERY
+  EVENT_SPECIAL
+}
+
+enum BriefStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+enum BriefFormat {
+  MULTIPLE_CHOICE
+  TRIVIA
+  SCENARIO_DECISION
+  SHORT_WRITTEN
+  CREATIVE_SUBMISSION
+}
+
+enum EvaluationMethod {
+  OBJECTIVE_DETERMINISTIC
+  SUBJECTIVE_AI_RUBRIC
+  HYBRID
+}
+
+enum AssignmentStatus {
+  PENDING
+  IN_PROGRESS
+  SUBMITTED
+  EVALUATED
+  EXPIRED
+  CANCELLED
+}
+
+enum AssignmentOutcome {
+  EXCELLENT
+  SUCCESS
+  PARTIAL
+  UNSUCCESSFUL
+  MISSED_DEADLINE
+}
+
+enum EvaluatorType {
+  DETERMINISTIC_ENGINE
+  GEMINI_AI
+  HYBRID
+}
+
+enum PerformanceSourceType {
+  BRIEF_EVALUATION
+  MISSED_DEADLINE
+  RECOVERY_ACTIVITY
+  OFFICE_EVENT
+  ACHIEVEMENT
+  HR_ADJUSTMENT
+}
+
+enum HRActionType {
+  QUERY
+  INFORMAL_WARNING
+  FORMAL_WARNING
+  PERFORMANCE_REVIEW
+  PROBATION
+  SUSPENSION
+  TERMINATION
+  COMMENDATION
+  RECOVERY_COMPLETED
+}
+
+enum HRRecordStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+  APPEALED
+}
+
+enum TransactionType {
+  SALARY
+  BRIEF_REWARD
+  BONUS
+  EVENT_REWARD
+  MARKETPLACE_PURCHASE
+  ASSET_RESALE
+  RECURRING_EXPENSE
+  SAVINGS_DEPOSIT
+  SAVINGS_WITHDRAWAL
+  ADJUSTMENT
+}
+
+enum TransactionDirection {
+  CREDIT
+  DEBIT
+}
+
+enum MarketplaceCategory {
+  CLOTHING
+  GADGET
+  ACCOMMODATION
+  VEHICLE
+  FURNITURE
+  LIFESTYLE
+}
+
+enum InventoryStatus {
+  OWNED
+  SOLD
+  ARCHIVED
+}
+
+enum AIFeatureType {
+  BRIEF_EVALUATION
+  SALARY_NEGOTIATION
+  NPC_CONVERSATION
+  LEARNING_SUPPORT
+}
+
 // ------------------------------------------------------------------------------
 // Domain 1: Player Identity & Character Profiles
 // ------------------------------------------------------------------------------
@@ -88,6 +219,9 @@ model Player {
   profile       PlayerProfile?
   employees     Employee[]
   notifications Notification[]
+  wallet        Wallet?
+  clockState    GameClockState?
+  aiLogs        AIInteractionLog[]
 
   @@map("players")
 }
@@ -142,6 +276,7 @@ model CareerTrack {
   isActive    Boolean @default(true) @map("is_active")
 
   jobRoles JobRole[]
+  briefs   Brief[]
 
   @@map("career_tracks")
 }
@@ -172,7 +307,8 @@ model JobRole {
   salaryBand        SalaryBand  @relation(fields: [salaryBandId], references: [id], onDelete: Restrict)
   promotionCriteria Json?       @map("promotion_criteria")
 
-  employees Employee[]
+  employees          Employee[]
+  salaryNegotiations SalaryNegotiation[]
 
   @@unique([careerTrackId, level])
   @@unique([careerTrackId, id])
@@ -203,7 +339,11 @@ model Employee {
   terminatedAt       DateTime?        @map("terminated_at") @db.Timestamptz
   updatedAt          DateTime         @updatedAt @map("updated_at") @db.Timestamptz
 
-  careerHistories CareerHistory[]
+  careerHistories    CareerHistory[]
+  salaryNegotiations SalaryNegotiation[]
+  briefAssignments   BriefAssignment[]
+  performanceRecords PerformanceRecord[]
+  hrRecords          HRRecord[]
 
   @@index([playerId, isCurrent])
   @@index([organisationUnitId, status])
@@ -245,4 +385,303 @@ model Notification {
 
   @@index([playerId, isRead, createdAt(sort: Desc)])
   @@map("notifications")
+}
+
+// ------------------------------------------------------------------------------
+// Domain 6: Salary Negotiations (Phase 2 — MVP)
+// ------------------------------------------------------------------------------
+
+model SalaryNegotiation {
+  id                    String                   @id @default(uuid()) @db.Uuid
+  employeeId            String                   @map("employee_id") @db.Uuid
+  employee              Employee                 @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  targetJobRoleId       String                   @map("target_job_role_id") @db.Uuid
+  targetJobRole         JobRole                  @relation(fields: [targetJobRoleId], references: [id], onDelete: Restrict)
+  context               SalaryNegotiationContext
+  bandMinSnapshot       Int                      @map("band_min_snapshot")
+  bandMaxSnapshot       Int                      @map("band_max_snapshot")
+  initialOffer          Int                      @map("initial_offer")
+  playerRequestedSalary Int?                     @map("player_requested_salary")
+  finalAgreedSalary     Int?                     @map("final_agreed_salary")
+  status                SalaryNegotiationStatus  @default(IN_PROGRESS)
+  transcript            Json                     @default("[]") @db.JsonB
+  createdAt             DateTime                 @default(now()) @map("created_at") @db.Timestamptz
+  resolvedAt            DateTime?                @map("resolved_at") @db.Timestamptz
+
+  @@index([employeeId, status])
+  @@map("salary_negotiations")
+}
+
+// ------------------------------------------------------------------------------
+// Domain 7: Briefs, Questions, Submissions & Evaluations (Phase 2 — MVP)
+// ------------------------------------------------------------------------------
+
+model Brief {
+  id            String        @id @default(uuid()) @db.Uuid
+  slug          String        @unique @db.VarChar(80)
+  category      BriefCategory
+  careerTrackId String?       @map("career_track_id") @db.Uuid
+  careerTrack   CareerTrack?  @relation(fields: [careerTrackId], references: [id], onDelete: Restrict)
+  minLevel      Int           @default(1) @map("min_level")
+  maxLevel      Int?          @map("max_level")
+  status        BriefStatus   @default(ACTIVE)
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz
+
+  versions BriefVersion[]
+
+  @@index([category, careerTrackId, status])
+  @@map("briefs")
+}
+
+model BriefVersion {
+  id                String           @id @default(uuid()) @db.Uuid
+  briefId           String           @map("brief_id") @db.Uuid
+  brief             Brief            @relation(fields: [briefId], references: [id], onDelete: Restrict)
+  versionNumber     Int              @map("version_number")
+  isCurrent         Boolean          @default(false) @map("is_current")
+  title             String           @db.VarChar(160)
+  introduction      String
+  instructions      String
+  format            BriefFormat
+  evaluationMethod  EvaluationMethod @map("evaluation_method")
+  difficulty        Int              @default(1)
+  baseReward        Int              @map("base_reward")
+  xpReward          Int              @default(20) @map("xp_reward")
+  deadlineGameHours Int              @map("deadline_game_hours")
+  rubricSnapshot    Json?            @map("rubric_snapshot") @db.JsonB
+  referenceSnapshot String?          @map("reference_snapshot")
+  publishedAt       DateTime         @default(now()) @map("published_at") @db.Timestamptz
+
+  questions   BriefQuestion[]
+  assignments BriefAssignment[]
+
+  @@unique([briefId, versionNumber])
+  @@index([briefId, isCurrent])
+  @@map("brief_versions")
+}
+
+model BriefQuestion {
+  id               String       @id @default(uuid()) @db.Uuid
+  briefVersionId   String       @map("brief_version_id") @db.Uuid
+  briefVersion     BriefVersion @relation(fields: [briefVersionId], references: [id], onDelete: Restrict)
+  orderIndex       Int          @map("order_index")
+  prompt           String
+  options          Json         @db.JsonB
+  correctOptionKey String       @map("correct_option_key") @db.VarChar(32)
+  explanation      String
+  points           Int          @default(10)
+
+  @@unique([briefVersionId, orderIndex])
+  @@map("brief_questions")
+}
+
+model BriefAssignment {
+  id               String             @id @default(uuid()) @db.Uuid
+  employeeId       String             @map("employee_id") @db.Uuid
+  employee         Employee           @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  briefVersionId   String             @map("brief_version_id") @db.Uuid
+  briefVersion     BriefVersion       @relation(fields: [briefVersionId], references: [id], onDelete: Restrict)
+  status           AssignmentStatus   @default(PENDING)
+  assignedAt       DateTime           @default(now()) @map("assigned_at") @db.Timestamptz
+  dueAt            DateTime           @map("due_at") @db.Timestamptz
+  dueGameTimestamp DateTime           @map("due_game_timestamp") @db.Timestamptz
+  gracePeriodEndsAt DateTime?         @map("grace_period_ends_at") @db.Timestamptz
+  outcome          AssignmentOutcome?
+
+  submission BriefSubmission?
+
+  @@index([employeeId, status])
+  @@index([dueAt])
+  @@map("brief_assignments")
+}
+
+model BriefSubmission {
+  id               String          @id @default(uuid()) @db.Uuid
+  assignmentId     String          @unique @map("assignment_id") @db.Uuid
+  assignment       BriefAssignment @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
+  objectiveAnswers Json?           @map("objective_answers") @db.JsonB
+  writtenResponse  String?         @map("written_response")
+  isLate           Boolean         @default(false) @map("is_late")
+  submittedAt      DateTime        @default(now()) @map("submitted_at") @db.Timestamptz
+
+  evaluation Evaluation?
+
+  @@map("brief_submissions")
+}
+
+model Evaluation {
+  id                    String          @id @default(uuid()) @db.Uuid
+  submissionId          String          @unique @map("submission_id") @db.Uuid
+  submission            BriefSubmission @relation(fields: [submissionId], references: [id], onDelete: Restrict)
+  evaluatorType         EvaluatorType   @map("evaluator_type")
+  modelName             String?         @map("model_name") @db.VarChar(64)
+  score                 Int
+  summary               String
+  feedback              String
+  strengths             String?
+  improvements          String?
+  supportingReferences  Json?           @map("supporting_references") @db.JsonB
+  rubricVersionSnapshot Json?           @map("rubric_version_snapshot") @db.JsonB
+  rawAiResponse         Json?           @map("raw_ai_response") @db.JsonB
+  evaluatedAt           DateTime        @default(now()) @map("evaluated_at") @db.Timestamptz
+
+  @@map("evaluations")
+}
+
+// ------------------------------------------------------------------------------
+// Domain 8: Performance & HR Records (Phase 2 — MVP)
+// ------------------------------------------------------------------------------
+
+model PerformanceRecord {
+  id                String                @id @default(uuid()) @db.Uuid
+  employeeId        String                @map("employee_id") @db.Uuid
+  employee          Employee              @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  sourceType        PerformanceSourceType @map("source_type")
+  sourceReferenceId String?               @map("source_reference_id") @db.Uuid
+  scoreDelta        Float                 @map("score_delta")
+  scoreAfter        Float                 @map("score_after")
+  reason            String                @db.VarChar(255)
+  createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([employeeId, createdAt(sort: Desc)])
+  @@map("performance_records")
+}
+
+model HRRecord {
+  id                 String         @id @default(uuid()) @db.Uuid
+  employeeId         String         @map("employee_id") @db.Uuid
+  employee           Employee       @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  actionType         HRActionType   @map("action_type")
+  severity           Int            @default(1)
+  reason             String
+  triggerReferenceId String?        @map("trigger_reference_id") @db.Uuid
+  status             HRRecordStatus @default(OPEN)
+  issuedAt           DateTime       @default(now()) @map("issued_at") @db.Timestamptz
+  resolvedAt         DateTime?      @map("resolved_at") @db.Timestamptz
+
+  @@index([employeeId, status, issuedAt(sort: Desc)])
+  @@map("hr_records")
+}
+
+// ------------------------------------------------------------------------------
+// Domain 9: Virtual Economy, Wallets, Marketplace & Inventory (Phase 2 — MVP)
+// ------------------------------------------------------------------------------
+
+model Wallet {
+  id        String   @id @default(uuid()) @db.Uuid
+  playerId  String   @unique @map("player_id") @db.Uuid
+  player    Player   @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  balance   Int      @default(50000)
+  currency  String   @default("NGN") @db.VarChar(8)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  transactions   Transaction[]
+  inventoryItems InventoryItem[]
+
+  @@map("wallets")
+}
+
+model Transaction {
+  id             String               @id @default(uuid()) @db.Uuid
+  walletId       String               @map("wallet_id") @db.Uuid
+  wallet         Wallet               @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  idempotencyKey String               @unique @map("idempotency_key") @db.VarChar(128)
+  type           TransactionType
+  direction      TransactionDirection
+  amount         Int
+  balanceAfter   Int                  @map("balance_after")
+  description    String               @db.VarChar(255)
+  referenceType  String?              @map("reference_type") @db.VarChar(48)
+  referenceId    String?              @map("reference_id") @db.Uuid
+  createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([walletId, createdAt(sort: Desc)])
+  @@map("transactions")
+}
+
+model MarketplaceItem {
+  id                 String              @id @default(uuid()) @db.Uuid
+  slug               String              @unique @db.VarChar(80)
+  name               String              @db.VarChar(120)
+  category           MarketplaceCategory
+  description        String
+  price              Int
+  resaleValue        Int?                @map("resale_value")
+  resaleRateBps      Int                 @default(7000) @map("resale_rate_bps")
+  isResellable       Boolean             @default(true) @map("is_resellable")
+  prestigeValue      Int                 @default(10) @map("prestige_value")
+  unlockRequirements Json?               @map("unlock_requirements") @db.JsonB
+  imageUrl           String?             @map("image_url")
+  modelAssetKey      String?             @map("model_asset_key") @db.VarChar(120)
+  isUniqueOwnership  Boolean             @default(true) @map("is_unique_ownership")
+  isAvailable        Boolean             @default(true) @map("is_available")
+
+  inventoryItems InventoryItem[]
+
+  @@index([category, isAvailable])
+  @@map("marketplace_items")
+}
+
+model InventoryItem {
+  id                    String          @id @default(uuid()) @db.Uuid
+  walletId              String          @map("wallet_id") @db.Uuid
+  wallet                Wallet          @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  itemId                String          @map("item_id") @db.Uuid
+  item                  MarketplaceItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
+  purchasePriceSnapshot Int             @map("purchase_price_snapshot")
+  resaleValueSnapshot   Int             @map("resale_value_snapshot")
+  status                InventoryStatus @default(OWNED)
+  isEquipped            Boolean         @default(false) @map("is_equipped")
+  acquiredAt            DateTime        @default(now()) @map("acquired_at") @db.Timestamptz
+  soldAt                DateTime?       @map("sold_at") @db.Timestamptz
+
+  @@index([walletId, status])
+  @@map("inventory_items")
+}
+
+// ------------------------------------------------------------------------------
+// Domain 10: Per-Player Game Clock, Settings & AI Audit Logs (Phase 2 — MVP)
+// ------------------------------------------------------------------------------
+
+model GameClockState {
+  id                     String    @id @default(uuid()) @db.Uuid
+  playerId               String    @unique @map("player_id") @db.Uuid
+  player                 Player    @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  baselineRealTime       DateTime  @default(now()) @map("baseline_real_time") @db.Timestamptz
+  baselineGameTime       DateTime  @default(now()) @map("baseline_game_time") @db.Timestamptz
+  accelerationMultiplier Float     @default(2.0) @map("acceleration_multiplier")
+  isPaused               Boolean   @default(false) @map("is_paused")
+  pausedAt               DateTime? @map("paused_at") @db.Timestamptz
+  lastCatchupAt          DateTime  @default(now()) @map("last_catchup_at") @db.Timestamptz
+  updatedAt              DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("game_clock_states")
+}
+
+model GameSetting {
+  key         String   @id @db.VarChar(64)
+  value       Json     @db.JsonB
+  description String?
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@map("game_settings")
+}
+
+model AIInteractionLog {
+  id               String        @id @default(uuid()) @db.Uuid
+  playerId         String?       @map("player_id") @db.Uuid
+  player           Player?       @relation(fields: [playerId], references: [id], onDelete: SetNull)
+  feature          AIFeatureType
+  modelName        String        @map("model_name") @db.VarChar(64)
+  promptVersion    String        @map("prompt_version") @db.VarChar(32)
+  inputTokens      Int?          @map("input_tokens")
+  outputTokens     Int?          @map("output_tokens")
+  latencyMs        Int?          @map("latency_ms")
+  validationPassed Boolean       @map("validation_passed")
+  fallbackUsed     Boolean       @default(false) @map("fallback_used")
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz
+
+  @@index([playerId, feature, createdAt(sort: Desc)])
+  @@map("ai_interaction_logs")
 }

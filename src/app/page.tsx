@@ -1,5 +1,5 @@
 import React from 'react';
-import { createServerSupabaseClient } from '@/lib/supabase/server';
+import { getVerifiedServerUser } from '@/lib/supabase/server';
 import { PlayerService } from '@/services/player.service';
 import {
   AgencyLandingLauncher,
@@ -15,10 +15,7 @@ export default async function HomePage() {
   };
 
   try {
-    const supabase = createServerSupabaseClient();
-    const {
-      data: { user }
-    } = await supabase.auth.getUser();
+    const user = await getVerifiedServerUser();
 
     if (user) {
       const player = await PlayerService.getPlayerByAuthId(user.id).catch(() => null);
