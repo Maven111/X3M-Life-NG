@@ -1,7 +1,45 @@
 import { randomInt } from 'crypto';
 import { prisma } from '@/lib/prisma';
-import { CareerEventType, EmploymentStatus, OrganisationUnitType } from '@prisma/client';
+import {
+  CareerEventType,
+  EmploymentStatus,
+  OrganisationUnitType,
+  PlayerStatus,
+  type CareerHistory,
+  type CareerTrack,
+  type Employee,
+  type JobRole,
+  type OrganisationUnit,
+  type Player,
+  type PlayerProfile,
+  type SalaryBand
+} from '@prisma/client';
 import { buildOfferLetterNotificationData } from './notification.service';
+
+export type HydratedEmployee = Employee & {
+  organisationUnit: OrganisationUnit;
+  jobRole: JobRole & {
+    careerTrack: CareerTrack;
+    salaryBand: SalaryBand;
+  };
+  careerHistories: CareerHistory[];
+};
+
+export type HydratedPlayerRecord = Player & {
+  profile: PlayerProfile | null;
+  employees: HydratedEmployee[];
+};
+
+const PLAYER_CACHE_TTL_MS = 60 * 1000;
+const playerRecordCache = new Map<string, { data: HydratedPlayerRecord | null; expiresAt: number }>();
+
+export function invalidatePlayerCache(supabaseAuthId?: string) {
+  if (supabaseAuthId) {
+    playerRecordCache.delete(supabaseAuthId);
+  } else {
+    playerRecordCache.clear();
+  }
+}
 
 export interface AuthUserIdentity {
   id: string;
@@ -63,31 +101,169 @@ export class PlayerService {
   private static readonly ONBOARDING_OPTIONS_TTL_MS = 5 * 60 * 1000;
 
   /**
-   * Fetch a player's full Phase 1 record by verified Supabase Auth user ID.
+   * Fetch a player's full hydrated record by verified Supabase Auth user ID.
+   * Uses a single SQL JOIN roundtrip (instead of 7 sequential Prisma sub-queries)
+   * paired with a 60s in-memory TTL cache invalidated on any player mutation.
    */
-  public static async getPlayerByAuthId(supabaseAuthId: string) {
-    return await prisma.player.findUnique({
-      where: { supabaseAuthId },
-      include: {
-        profile: true,
-        employees: {
-          where: { isCurrent: true },
-          take: 1,
-          include: {
-            organisationUnit: true,
-            jobRole: {
-              include: {
-                careerTrack: true,
-                salaryBand: true
-              }
-            },
-            careerHistories: {
-              orderBy: { effectiveAt: 'desc' }
-            }
-          }
-        }
+  public static async getPlayerByAuthId(supabaseAuthId: string): Promise<HydratedPlayerRecord | null> {
+    const now = Date.now();
+    const cached = playerRecordCache.get(supabaseAuthId);
+    if (cached && cached.expiresAt > now) {
+      return cached.data;
+    }
+
+    const rows = await prisma.$queryRaw<Array<{ payload: unknown }>>`
+      SELECT json_build_object(
+        'id', p.id,
+        'supabaseAuthId', p.supabase_auth_id,
+        'fullName', p.full_name,
+        'username', p.username,
+        'emailSnapshot', p.email_snapshot,
+        'status', p.status,
+        'lastSeenAt', p.last_seen_at,
+        'archivedAt', p.archived_at,
+        'createdAt', p.created_at,
+        'updatedAt', p.updated_at,
+        'profile', CASE WHEN pr.id IS NULL THEN NULL ELSE json_build_object(
+          'id', pr.id,
+          'playerId', pr.player_id,
+          'displayName', pr.display_name,
+          'genderPresentation', pr.gender_presentation,
+          'avatarModelKey', pr.avatar_model_key,
+          'skinTone', pr.skin_tone,
+          'hairstyle', pr.hairstyle,
+          'outfitKey', pr.outfit_key,
+          'outfitColor', pr.outfit_color,
+          'accessories', pr.accessories,
+          'avatarThumbnailUrl', pr.avatar_thumbnail_url,
+          'absenceProtectionUntil', pr.absence_protection_until,
+          'createdAt', pr.created_at,
+          'updatedAt', pr.updated_at
+        ) END,
+        'employees', CASE WHEN e.id IS NULL THEN '[]'::json ELSE json_build_array(
+          json_build_object(
+            'id', e.id,
+            'playerId', e.player_id,
+            'organisationUnitId', e.organisation_unit_id,
+            'careerTrackId', e.career_track_id,
+            'jobRoleId', e.job_role_id,
+            'currentSalary', e.current_salary,
+            'performanceScore', e.performance_score,
+            'experiencePoints', e.experience_points,
+            'warningCount', e.warning_count,
+            'status', e.status,
+            'isCurrent', e.is_current,
+            'hiredAt', e.hired_at,
+            'hiredGameDay', e.hired_game_day,
+            'terminatedAt', e.terminated_at,
+            'updatedAt', e.updated_at,
+            'organisationUnit', json_build_object(
+              'id', ou.id,
+              'code', ou.code,
+              'name', ou.name,
+              'unitType', ou.unit_type,
+              'description', ou.description,
+              'isActive', ou.is_active,
+              'createdAt', ou.created_at
+            ),
+            'jobRole', json_build_object(
+              'id', jr.id,
+              'careerTrackId', jr.career_track_id,
+              'level', jr.level,
+              'gradeLevel', jr.grade_level,
+              'title', jr.title,
+              'description', jr.description,
+              'salaryBandId', jr.salary_band_id,
+              'promotionCriteria', jr.promotion_criteria,
+              'careerTrack', json_build_object(
+                'id', ct.id,
+                'code', ct.code,
+                'name', ct.name,
+                'description', ct.description,
+                'isActive', ct.is_active
+              ),
+              'salaryBand', json_build_object(
+                'id', sb.id,
+                'code', sb.code,
+                'label', sb.label,
+                'minSalary', sb.min_salary,
+                'maxSalary', sb.max_salary,
+                'currency', sb.currency,
+                'effectiveFrom', sb.effective_from
+              )
+            ),
+            'careerHistories', COALESCE((
+              SELECT json_agg(
+                json_build_object(
+                  'id', ch.id,
+                  'employeeId', ch.employee_id,
+                  'eventType', ch.event_type,
+                  'roleTitleSnapshot', ch.role_title_snapshot,
+                  'levelSnapshot', ch.level_snapshot,
+                  'unitNameSnapshot', ch.unit_name_snapshot,
+                  'salarySnapshot', ch.salary_snapshot,
+                  'notes', ch.notes,
+                  'effectiveAt', ch.effective_at,
+                  'effectiveGameDay', ch.effective_game_day
+                )
+                ORDER BY ch.effective_at DESC
+              )
+              FROM career_histories ch
+              WHERE ch.employee_id = e.id
+            ), '[]'::json)
+          )
+        ) END
+      ) AS payload
+      FROM players p
+      LEFT JOIN player_profiles pr ON pr.player_id = p.id
+      LEFT JOIN LATERAL (
+        SELECT * FROM employees emp
+        WHERE emp.player_id = p.id AND emp.is_current = true
+        LIMIT 1
+      ) e ON true
+      LEFT JOIN organisation_units ou ON ou.id = e.organisation_unit_id
+      LEFT JOIN job_roles jr ON jr.id = e.job_role_id AND jr.career_track_id = e.career_track_id
+      LEFT JOIN career_tracks ct ON ct.id = jr.career_track_id
+      LEFT JOIN salary_bands sb ON sb.id = jr.salary_band_id
+      WHERE p.supabase_auth_id = ${supabaseAuthId}::uuid
+      LIMIT 1
+    `;
+
+    const raw = rows[0]?.payload as HydratedPlayerRecord | undefined;
+    if (!raw) {
+      return null;
+    }
+
+    // Rehydrate Date timestamps from JSON
+    raw.lastSeenAt = new Date(raw.lastSeenAt);
+    raw.createdAt = new Date(raw.createdAt);
+    raw.updatedAt = new Date(raw.updatedAt);
+    if (raw.archivedAt) raw.archivedAt = new Date(raw.archivedAt);
+    if (raw.profile) {
+      raw.profile.createdAt = new Date(raw.profile.createdAt);
+      raw.profile.updatedAt = new Date(raw.profile.updatedAt);
+      if (raw.profile.absenceProtectionUntil) {
+        raw.profile.absenceProtectionUntil = new Date(raw.profile.absenceProtectionUntil);
       }
+    }
+    for (const emp of raw.employees) {
+      emp.hiredAt = new Date(emp.hiredAt);
+      emp.updatedAt = new Date(emp.updatedAt);
+      if (emp.terminatedAt) emp.terminatedAt = new Date(emp.terminatedAt);
+      emp.organisationUnit.createdAt = new Date(emp.organisationUnit.createdAt);
+      emp.jobRole.salaryBand.effectiveFrom = new Date(emp.jobRole.salaryBand.effectiveFrom);
+      for (const ch of emp.careerHistories) {
+        ch.effectiveAt = new Date(ch.effectiveAt);
+      }
+    }
+
+    if (playerRecordCache.size > 300) playerRecordCache.clear();
+    playerRecordCache.set(supabaseAuthId, {
+      data: raw,
+      expiresAt: now + PLAYER_CACHE_TTL_MS
     });
+
+    return raw;
   }
 
   /**
@@ -198,7 +374,7 @@ export class PlayerService {
       return existing;
     }
 
-    return await prisma.player.upsert({
+    const updated = await prisma.player.upsert({
       where: { supabaseAuthId: authUser.id },
       update: {
         emailSnapshot: authUser.email ?? undefined,
@@ -233,6 +409,12 @@ export class PlayerService {
         }
       }
     });
+
+    playerRecordCache.set(authUser.id, {
+      data: updated,
+      expiresAt: Date.now() + PLAYER_CACHE_TTL_MS
+    });
+    return updated;
   }
 
   /**
@@ -240,6 +422,7 @@ export class PlayerService {
    * Updates `lastSeenAt` and `emailSnapshot` (non-authoritative cache).
    */
   public static async ensurePlayerRecord(authUser: AuthUserIdentity) {
+    invalidatePlayerCache(authUser.id);
     return await prisma.player.upsert({
       where: { supabaseAuthId: authUser.id },
       update: {
@@ -435,7 +618,7 @@ export class PlayerService {
     const startingSalary = entryRole.salaryBand.minSalary;
 
     // 2. Atomic all-or-nothing writes inside a single transaction (15s timeout for remote DB latency)
-    return await prisma.$transaction(
+    const onboardingResult = await prisma.$transaction(
       async (tx) => {
         const normalizedUsername = normalizeUsername(authUser.username);
         const trimmedName = authUser.fullName?.trim() || null;
@@ -527,6 +710,25 @@ export class PlayerService {
           }
         });
 
+        await tx.wallet.upsert({
+          where: { playerId: player.id },
+          update: {},
+          create: {
+            playerId: player.id,
+            balance: 50000,
+            currency: 'NGN'
+          }
+        });
+
+        await tx.gameClockState.upsert({
+          where: { playerId: player.id },
+          update: {},
+          create: {
+            playerId: player.id,
+            accelerationMultiplier: 2.0
+          }
+        });
+
         return {
           player: {
             id: player.id,
@@ -547,6 +749,9 @@ export class PlayerService {
       },
       { maxWait: 10000, timeout: 15000 }
     );
+
+    invalidatePlayerCache(authUser.id);
+    return onboardingResult;
   }
 }
 

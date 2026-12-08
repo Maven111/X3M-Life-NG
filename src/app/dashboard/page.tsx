@@ -1,19 +1,17 @@
 import React from 'react';
+import Link from 'next/link';
 import { redirect } from 'next/navigation';
-import { createServerSupabaseClient } from '@/lib/supabase/server';
+import { getVerifiedServerUser } from '@/lib/supabase/server';
 import { PlayerService } from '@/services/player.service';
 import { NotificationService } from '@/services/notification.service';
-import { Card, Badge, BrandLogo } from '@/components/ui';
+import { Card, Badge, BrandLogo, Button } from '@/components/ui';
 import { LogoutButton } from '@/components/auth/LogoutButton';
 import { NotificationCenter } from '@/components/notifications/NotificationCenter';
 
 export const dynamic = 'force-dynamic';
 
 export default async function DashboardPage() {
-  const supabase = createServerSupabaseClient();
-  const {
-    data: { user }
-  } = await supabase.auth.getUser();
+  const user = await getVerifiedServerUser();
 
   if (!user) {
     redirect('/auth?mode=login&redirectedFrom=/dashboard');
@@ -26,17 +24,19 @@ export default async function DashboardPage() {
     redirect('/onboarding');
   }
 
-  await NotificationService.ensureOfferLetterForPlayer({
-    playerId: player.id,
-    playerName: player.fullName || player.profile.displayName,
-    jobTitle: employee.jobRole.title,
-    businessUnit: employee.organisationUnit.name,
-    careerLevel: employee.jobRole.gradeLevel,
-    salary: employee.currentSalary,
-    hiredAt: employee.hiredAt
-  });
-
-  const notifications = await NotificationService.listForPlayer(player.id);
+  let notifications = await NotificationService.listForPlayer(player.id);
+  if (!notifications.some((n) => n.type === 'OFFER_LETTER')) {
+    await NotificationService.ensureOfferLetterForPlayer({
+      playerId: player.id,
+      playerName: player.fullName || player.profile.displayName,
+      jobTitle: employee.jobRole.title,
+      businessUnit: employee.organisationUnit.name,
+      careerLevel: employee.jobRole.gradeLevel,
+      salary: employee.currentSalary,
+      hiredAt: employee.hiredAt
+    });
+    notifications = await NotificationService.listForPlayer(player.id);
+  }
 
   return (
     <div className="min-h-screen bg-background text-foreground p-6">
@@ -56,6 +56,11 @@ export default async function DashboardPage() {
           </div>
 
           <div className="flex items-center gap-3">
+            <Link href="/office">
+              <Button variant="primary-gradient" size="sm">
+                Enter 3D Office
+              </Button>
+            </Link>
             <NotificationCenter initialNotifications={notifications} />
             <LogoutButton />
           </div>

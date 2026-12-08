@@ -1,12 +1,24 @@
 import type { Metadata } from 'next';
+import { Inter, Montserrat } from 'next/font/google';
 import '../styles/globals.css';
+
+const inter = Inter({
+  subsets: ['latin'],
+  weight: ['300', '400', '500', '600', '700'],
+  variable: '--font-body',
+  display: 'swap'
+});
+
+const montserrat = Montserrat({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700', '800'],
+  variable: '--font-display',
+  display: 'swap'
+});
 
 export const metadata: Metadata = {
   title: 'X3M Ideas: Agency Life Simulation',
-  description: 'A 3D corporate-life simulation game set in a premier Nigerian creative advertising agency.',
-  icons: {
-    icon: '/favicon.ico'
-  }
+  description: 'A 3D corporate-life simulation game set in a premier Nigerian creative advertising agency.'
 };
 
 export default function RootLayout({
@@ -15,15 +27,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Montserrat:wght@400;500;600;700;800&display=swap"
-          rel="stylesheet"
-        />
-      </head>
+    <html lang="en" className={`${inter.variable} ${montserrat.variable}`}>
       <body className="bg-surface text-surface-foreground antialiased selection:bg-primary/20 selection:text-primary">
         {children}
       </body>

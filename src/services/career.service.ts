@@ -1,5 +1,10 @@
 import { prisma } from '@/lib/prisma';
-import { CareerEventType } from '@prisma/client';
+import { invalidatePlayerCache } from './player.service';
+import {
+  CareerEventType,
+  SalaryNegotiationContext,
+  SalaryNegotiationStatus
+} from '@prisma/client';
 
 export interface Phase1PromotionCriteria {
   minPerformanceScore: number;
@@ -10,7 +15,13 @@ export interface PromotionEligibility {
   isEligible: boolean;
   currentLevel: number;
   nextLevel: number | null;
+  nextGradeLevel: string | null;
   nextRoleTitle: string | null;
+  nextSalaryBand: {
+    minSalary: number;
+    maxSalary: number;
+    currency: string;
+  } | null;
   requirements: {
     performanceScore: { current: number; required: number; met: boolean };
     tenureGameDays: { current: number; required: number; met: boolean };
@@ -112,7 +123,9 @@ export class CareerService {
         isEligible: false,
         currentLevel,
         nextLevel: null,
+        nextGradeLevel: null,
         nextRoleTitle: null,
+        nextSalaryBand: null,
         requirements: {
           performanceScore: { current: Math.round(employee.performanceScore), required: 0, met: true },
           tenureGameDays: { current: Math.max(0, currentGameDay - employee.hiredGameDay), required: 0, met: true }
@@ -133,7 +146,13 @@ export class CareerService {
       isEligible,
       currentLevel,
       nextLevel: nextRole.level,
+      nextGradeLevel: nextRole.gradeLevel,
       nextRoleTitle: nextRole.title,
+      nextSalaryBand: {
+        minSalary: nextRole.salaryBand.minSalary,
+        maxSalary: nextRole.salaryBand.maxSalary,
+        currency: nextRole.salaryBand.currency
+      },
       requirements: {
         performanceScore: {
           current: currentPerformance,
@@ -147,8 +166,8 @@ export class CareerService {
         }
       },
       summary: isEligible
-        ? `Ready for promotion to ${nextRole.title}!`
-        : `Requirements not met for promotion to ${nextRole.title}.`
+        ? `Ready for promotion to ${nextRole.title} (${nextRole.gradeLevel})!`
+        : `Requirements not met for promotion to ${nextRole.title} (${nextRole.gradeLevel}).`
     };
   }
 
@@ -167,7 +186,7 @@ export class CareerService {
       throw new Error(`Employee is not eligible for promotion: ${eligibility.summary}`);
     }
 
-    return await prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
       const employee = await tx.employee.findUnique({
         where: { id: employeeId },
         include: {
@@ -209,6 +228,7 @@ export class CareerService {
           currentSalary: approvedSalary
         },
         include: {
+          player: { select: { supabaseAuthId: true } },
           organisationUnit: true,
           jobRole: {
             include: {
@@ -219,7 +239,42 @@ export class CareerService {
         }
       });
 
-      // 2. Append immutable CareerHistory snapshot
+      // 2. Record SalaryNegotiation audit snapshot
+      const now = new Date();
+      await tx.salaryNegotiation.create({
+        data: {
+          employeeId: employee.id,
+          targetJobRoleId: nextRole.id,
+          context: SalaryNegotiationContext.PROMOTION,
+          bandMinSnapshot: nextRole.salaryBand.minSalary,
+          bandMaxSnapshot: nextRole.salaryBand.maxSalary,
+          initialOffer: nextRole.salaryBand.minSalary,
+          playerRequestedSalary: negotiatedSalary != null ? Math.round(negotiatedSalary) : null,
+          finalAgreedSalary: approvedSalary,
+          status: SalaryNegotiationStatus.ACCEPTED,
+          transcript: [
+            {
+              speaker: 'HR',
+              message: `Opening promotion offer for ${nextRole.title} (${nextRole.gradeLevel}): ₦${nextRole.salaryBand.minSalary.toLocaleString()}/mo.`
+            },
+            ...(negotiatedSalary != null
+              ? [
+                  {
+                    speaker: 'PLAYER',
+                    message: `Requested ₦${Math.round(negotiatedSalary).toLocaleString()}/mo.`
+                  }
+                ]
+              : []),
+            {
+              speaker: 'HR',
+              message: `Final approved salary within ${nextRole.gradeLevel} band: ₦${approvedSalary.toLocaleString()}/mo.`
+            }
+          ],
+          resolvedAt: now
+        }
+      });
+
+      // 3. Append immutable CareerHistory snapshot
       await tx.careerHistory.create({
         data: {
           employeeId: employee.id,
@@ -240,5 +295,10 @@ export class CareerService {
         employee: updatedEmployee
       };
     });
+
+    if (result.employee.player?.supabaseAuthId) {
+      invalidatePlayerCache(result.employee.player.supabaseAuthId);
+    }
+    return result;
   }
 }

@@ -8,8 +8,13 @@
  * - Payday: 25th day of every game month.
  */
 
+import { prisma } from '@/lib/prisma';
+import { EconomyService } from './economy.service';
+
 export interface GameClockState {
   currentDay: number;
+  currentMonth: number;
+  dayOfMonth: number;
   currentHour: number;
   currentMinute: number;
   dayOfWeek: 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday' | 'Sunday';
@@ -17,8 +22,10 @@ export interface GameClockState {
   isOvertime: boolean;
   isWeekend: boolean;
   isPayday: boolean;
+  isPaused: boolean;
+  accelerationMultiplier: number;
   formattedTime: string; // "09:30 AM"
-  formattedDate: string; // "Day 12, Week 2 (Monday)"
+  formattedDate: string; // "Day 12 (Monday)"
 }
 
 export const TIME_CONFIG = {
@@ -61,6 +68,7 @@ export class GameClockService {
     const currentTotalMinutes = initialTotalMinutes + additionalMinutes;
 
     const currentDay = Math.floor(currentTotalMinutes / 1440) + 1;
+    const currentMonth = Math.floor((currentDay - 1) / TIME_CONFIG.DAYS_PER_MONTH) + 1;
     const minutesInDay = currentTotalMinutes % 1440;
     const currentHour = Math.floor(minutesInDay / 60);
     const currentMinute = minutesInDay % 60;
@@ -74,10 +82,12 @@ export class GameClockService {
     const isOvertime = !isWeekend && currentHour >= TIME_CONFIG.WORK_END_HOUR && currentHour < 22;
 
     const dayOfMonth = ((currentDay - 1) % TIME_CONFIG.DAYS_PER_MONTH) + 1;
-    const isPayday = dayOfMonth === TIME_CONFIG.PAYDAY_DAY_OF_MONTH && currentHour === TIME_CONFIG.WORK_START_HOUR && currentMinute === 0;
+    const isPayday = dayOfMonth === TIME_CONFIG.PAYDAY_DAY_OF_MONTH;
 
     return {
       currentDay,
+      currentMonth,
+      dayOfMonth,
       currentHour,
       currentMinute,
       dayOfWeek,
@@ -85,8 +95,93 @@ export class GameClockService {
       isOvertime,
       isWeekend,
       isPayday,
+      isPaused: false,
+      accelerationMultiplier: TIME_CONFIG.TIME_SCALE_RATIO,
       formattedTime: this.formatTime(currentHour, currentMinute),
       formattedDate: `Day ${currentDay} (${dayOfWeek})`
+    };
+  }
+
+  /**
+   * Ensure a player has a 1:1 per-player GameClockState row in PostgreSQL.
+   */
+  public static async ensureClockState(playerId: string) {
+    return await prisma.gameClockState.upsert({
+      where: { playerId },
+      update: {},
+      create: {
+        playerId,
+        accelerationMultiplier: TIME_CONFIG.TIME_SCALE_RATIO
+      }
+    });
+  }
+
+  /**
+   * Server-authoritative clock sync + idempotent Payday salary catch-up.
+   * Called on game load / periodic HUD heartbeat.
+   */
+  public static async syncPlayerClock(playerId: string) {
+    const [clockRecord, employee] = await Promise.all([
+      GameClockService.ensureClockState(playerId),
+      prisma.employee.findFirst({
+        where: { playerId, isCurrent: true },
+        select: { id: true }
+      })
+    ]);
+
+    const now = new Date();
+    const effectiveEnd =
+      clockRecord.isPaused && clockRecord.pausedAt ? clockRecord.pausedAt : now;
+    const realSecondsElapsed = Math.max(
+      0,
+      Math.floor((effectiveEnd.getTime() - clockRecord.baselineRealTime.getTime()) / 1000)
+    );
+
+    const state = GameClockService.calculateState(realSecondsElapsed, 1, 9, 0);
+    state.isPaused = clockRecord.isPaused;
+    state.accelerationMultiplier = clockRecord.accelerationMultiplier;
+
+    const completedPaydays =
+      state.dayOfMonth >= TIME_CONFIG.PAYDAY_DAY_OF_MONTH
+        ? state.currentMonth
+        : state.currentMonth - 1;
+
+    const payrollPayouts: Array<{ month: number; amount: number; newBalance: number }> = [];
+
+    if (employee && completedPaydays >= 1) {
+      // Check which salary months have already been paid so we only trigger missing ones
+      const existingSalaryTxs = await prisma.transaction.findMany({
+        where: {
+          wallet: { playerId },
+          idempotencyKey: { startsWith: `salary:${employee.id}:month:` }
+        },
+        select: { idempotencyKey: true }
+      });
+      const paidKeys = new Set(existingSalaryTxs.map((t) => t.idempotencyKey));
+
+      for (let m = 1; m <= completedPaydays; m++) {
+        const key = `salary:${employee.id}:month:${m}`;
+        if (!paidKeys.has(key)) {
+          const res = await EconomyService.disburseSalary(employee.id, m);
+          if (!res.idempotencyHit && res.transaction) {
+            payrollPayouts.push({
+              month: m,
+              amount: res.transaction.amount,
+              newBalance: res.newBalance
+            });
+          }
+        }
+      }
+    }
+
+    await prisma.gameClockState.update({
+      where: { id: clockRecord.id },
+      data: { lastCatchupAt: now }
+    });
+
+    return {
+      clock: state,
+      payrollPayouts
     };
   }
 

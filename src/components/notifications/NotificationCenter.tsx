@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Bell, FileText, Sparkles, X, CheckCircle2 } from 'lucide-react';
+import { Mail, FileText, Sparkles, X, CheckCircle2 } from 'lucide-react';
 import { BrandLogo, Badge, Button } from '@/components/ui';
 import type { NotificationItemDTO, OfferLetterPayload } from '@/services/notification.service';
 
@@ -40,6 +40,7 @@ export function NotificationCenter({ initialNotifications }: NotificationCenterP
         n.id === notification.id ? { ...n, isRead: true, readAt: new Date().toISOString() } : n
       )
     );
+    if (notification.id.startsWith('fallback-')) return;
     try {
       await fetch(`/api/notifications/${notification.id}/read`, { method: 'PATCH' });
     } catch (err) {
@@ -58,15 +59,16 @@ export function NotificationCenter({ initialNotifications }: NotificationCenterP
 
   return (
     <>
-      {/* Notification Bell + Dropdown */}
+      {/* Agency Email Inbox + Offer Letter Dropdown */}
       <div className="relative" ref={dropdownRef}>
         <button
           type="button"
           onClick={() => setDropdownOpen((open) => !open)}
-          aria-label="Notifications"
-          className="relative flex items-center justify-center w-10 h-10 rounded-full border border-outline-variant/60 bg-surface-container/60 hover:bg-surface-container transition-colors text-foreground cursor-pointer"
+          aria-label="Agency Email Inbox"
+          title="Agency Email & Offer Letter"
+          className="relative flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-full border border-outline-variant/60 bg-surface-container/60 hover:bg-surface-container transition-colors text-foreground cursor-pointer"
         >
-          <Bell className="w-5 h-5" />
+          <Mail className="w-5 h-5" />
           {unreadCount > 0 && (
             <span className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1.5 rounded-full bg-brand-red text-white text-[11px] font-bold flex items-center justify-center shadow-elevation-1">
               {unreadCount}
@@ -75,11 +77,12 @@ export function NotificationCenter({ initialNotifications }: NotificationCenterP
         </button>
 
         {dropdownOpen && (
-          <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl bg-surface border border-outline-variant/60 shadow-elevation-4 z-40 overflow-hidden">
+          <div className="fixed sm:absolute top-16 sm:top-auto right-3 sm:right-0 sm:mt-2 w-[calc(100vw-1.5rem)] sm:w-96 max-w-sm rounded-2xl bg-surface border border-outline-variant/60 shadow-elevation-4 z-40 overflow-hidden">
             <div className="px-4 py-3 border-b border-outline-variant/50 flex items-center justify-between bg-surface-container-low">
               <div className="flex items-center gap-2">
+                <Mail className="w-4 h-4 text-primary" />
                 <span className="text-sm font-display font-bold text-foreground">
-                  Notifications
+                  Agency Inbox
                 </span>
                 {unreadCount > 0 && (
                   <Badge variant="primary" size="sm">
@@ -91,7 +94,7 @@ export function NotificationCenter({ initialNotifications }: NotificationCenterP
                 type="button"
                 onClick={() => setDropdownOpen(false)}
                 className="text-surface-foreground/60 hover:text-foreground cursor-pointer"
-                aria-label="Close notifications"
+                aria-label="Close agency inbox"
               >
                 <X className="w-4 h-4" />
               </button>
