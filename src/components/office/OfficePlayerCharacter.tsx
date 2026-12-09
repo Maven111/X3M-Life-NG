@@ -10,15 +10,24 @@ import {
   type OutfitColorValue,
   type SkinToneValue
 } from '@/config/character-options';
+import { getSurfaceHeightAt } from './officeNavigation';
 
 const CDN_3D_BASE = (process.env.NEXT_PUBLIC_3D_ASSETS_BASE_URL || '').replace(/\/+$/, '');
 const LOCAL_GLB_URL = '/models/player-character.glb';
 const PRIMARY_GLB_URL = CDN_3D_BASE ? `${CDN_3D_BASE}/players/player-character.glb` : LOCAL_GLB_URL;
 
+export type CharacterAnimState = 'Idle' | 'Walking' | 'Sitting Idle' | 'Typing';
+
 export interface OfficeCharacterAppearance {
   skinTone?: string;
   outfitColor?: string;
   hairstyle?: string;
+}
+
+export interface MoveCommand {
+  id: number;
+  path: THREE.Vector3[];
+  destination: THREE.Vector3;
 }
 
 function fixGlbTextureFlip(tex: THREE.Texture | null | undefined): void {
@@ -72,11 +81,11 @@ function loadOfficeGlbOnce(): Promise<{ scene: THREE.Group; clips: THREE.Animati
 function getArrivalWaypoints(unitCode?: string): THREE.Vector3[] {
   const unit = (unitCode || 'BU2').toUpperCase();
   const basePath = [
-    new THREE.Vector3(-17.8, 0, 5.4), // Outside compound gate
-    new THREE.Vector3(-14.2, 0, 5.4), // Through open gate into courtyard
-    new THREE.Vector3(-11.4, 0, 5.4), // Through Reception glass doors
-    new THREE.Vector3(-8.4, 0, 4.9),  // Past Reception Lounge & Desk
-    new THREE.Vector3(-0.9, 0, 4.4)   // Central terrazzo circulation spine
+    new THREE.Vector3(-17.8, 0, 5.4),
+    new THREE.Vector3(-14.2, 0, 5.4),
+    new THREE.Vector3(-11.4, 0, 5.4),
+    new THREE.Vector3(-8.4, 0, 4.9),
+    new THREE.Vector3(-0.9, 0, 4.4)
   ];
 
   if (unit === 'BU1') {
@@ -98,7 +107,6 @@ function getArrivalWaypoints(unitCode?: string): THREE.Vector3[] {
       new THREE.Vector3(6.2, 0.48, 15.6)
     );
   } else {
-    // BU2 default
     basePath.push(
       new THREE.Vector3(-0.9, 0, -4.6),
       new THREE.Vector3(3.0, 0, -4.6)
@@ -116,41 +124,92 @@ function getStandingRestingPose(unitCode?: string): { pos: [number, number, numb
 }
 
 /**
- * Integrates the existing `player-character.glb` rig into the 3D X3M Office at true
- * architectural scale (~1.72m tall). Pre-evaluates the animation mixer BEFORE first render
- * so the character NEVER displays a T-pose frame, and supports walking from the compound
- * gate -> Reception -> assigned Business Unit before settling into relaxed Idle.
+ * Integrates `player-character.glb` into the 3D X3M Ideas HQ office with:
+ * - Pre-evaluated animation mixer (zero T-pose flash)
+ * - 4-state animation blending machine (`Idle`, `Walking`, `Sitting Idle`, `Typing`)
+ * - Smooth acceleration/deceleration, shortest-arc turning, and ground elevation tracking
+ * - Support for both initial arrival walk-in and live click-to-move A* paths
  */
 export function OfficePlayerCharacter({
   unitCode = 'BU2',
   shouldWalkIn = false,
   walkKey = 0,
+  moveCommand = null,
+  posture = 'standing',
   appearance,
+  playerPosRef,
   onWalkProgress,
-  onArrive
+  onArrive,
+  onDestinationReached
 }: {
   unitCode?: string;
   shouldWalkIn?: boolean;
   walkKey?: number;
+  moveCommand?: MoveCommand | null;
+  posture?: 'standing' | 'sitting' | 'typing';
   appearance?: OfficeCharacterAppearance;
+  playerPosRef?: React.MutableRefObject<THREE.Vector3>;
   onWalkProgress?: (pos: THREE.Vector3, doorOpenAmount: number, isWalking: boolean) => void;
   onArrive?: () => void;
+  onDestinationReached?: () => void;
 }) {
   const [rig, setRig] = useState<{ scene: THREE.Group; clips: THREE.AnimationClip[] } | null>(null);
   const rootGroupRef = useRef<THREE.Group>(null);
   const mixerRef = useRef<THREE.AnimationMixer | null>(null);
-  const idleActionRef = useRef<THREE.AnimationAction | null>(null);
-  const walkActionRef = useRef<THREE.AnimationAction | null>(null);
 
-  const waypoints = useMemo(() => getArrivalWaypoints(unitCode), [unitCode]);
+  const actionsRef = useRef<Record<CharacterAnimState, THREE.AnimationAction | null>>({
+    Idle: null,
+    Walking: null,
+    'Sitting Idle': null,
+    Typing: null
+  });
+  const activeAnimRef = useRef<CharacterAnimState>('Idle');
+  const initializedPlacementRef = useRef(false);
+  const lastMoveIdRef = useRef<number>(0);
+
+  const arrivalWaypoints = useMemo(() => getArrivalWaypoints(unitCode), [unitCode]);
   const restingPose = useMemo(() => getStandingRestingPose(unitCode), [unitCode]);
-  const walkState = useRef({
-    walking: shouldWalkIn,
+
+  const locoRef = useRef<{
+    mode: 'idle' | 'arrival' | 'clickMove';
+    waypoints: THREE.Vector3[];
+    wpIndex: number;
+    speed: number;
+    targetRotY: number | null;
+    arrivedNotified: boolean;
+  }>({
+    mode: shouldWalkIn ? 'arrival' : 'idle',
+    waypoints: shouldWalkIn ? arrivalWaypoints : [],
     wpIndex: 1,
+    speed: 0,
+    targetRotY: null,
     arrivedNotified: !shouldWalkIn
   });
+
   const tmpDir = useRef(new THREE.Vector3());
 
+  const transitionToAnim = (next: CharacterAnimState, fadeSeconds = 0.24) => {
+    if (activeAnimRef.current === next) return;
+    const nextAction = actionsRef.current[next] ?? actionsRef.current.Idle;
+    const prevAction = actionsRef.current[activeAnimRef.current];
+    if (!nextAction) return;
+
+    if (prevAction && prevAction !== nextAction) {
+      nextAction.reset();
+      nextAction.enabled = true;
+      nextAction.setEffectiveWeight(1);
+      nextAction.play();
+      prevAction.crossFadeTo(nextAction, fadeSeconds, true);
+    } else {
+      Object.values(actionsRef.current).forEach((a) => {
+        if (a && a !== nextAction) a.stop();
+      });
+      nextAction.reset().fadeIn(fadeSeconds).play();
+    }
+    activeAnimRef.current = next;
+  };
+
+  // Load GLB once and bind all 4 animation clips safely
   useEffect(() => {
     let active = true;
 
@@ -217,22 +276,31 @@ export function OfficePlayerCharacter({
           }
         });
 
-        // Pre-bind & pre-step animation BEFORE first render so T-pose NEVER shows even for 1 frame
         const mixer = new THREE.AnimationMixer(loaded.scene);
         mixerRef.current = mixer;
 
-        const idleClip = loaded.clips.find((c) => c.name.toLowerCase() === 'idle') ?? loaded.clips[0] ?? null;
-        const walkClip = loaded.clips.find((c) => c.name.toLowerCase() === 'walking') ?? null;
+        const findClip = (name: string) =>
+          loaded.clips.find((c) => c.name.toLowerCase() === name.toLowerCase()) ?? null;
 
-        idleActionRef.current = idleClip ? mixer.clipAction(idleClip) : null;
-        walkActionRef.current = walkClip ? mixer.clipAction(walkClip) : null;
+        const idleClip = findClip('Idle') ?? loaded.clips[0] ?? null;
+        const walkClip = findClip('Walking');
+        const sitIdleClip = findClip('Sitting Idle');
+        const typingClip = findClip('Typing');
 
-        if (shouldWalkIn && walkActionRef.current) {
-          walkActionRef.current.reset().play();
-          mixer.update(0.05);
-        } else if (idleActionRef.current) {
-          idleActionRef.current.reset().play();
-          mixer.update(0.08); // Past bind frame into relaxed hands-by-side Idle
+        actionsRef.current = {
+          Idle: idleClip ? mixer.clipAction(idleClip) : null,
+          Walking: walkClip ? mixer.clipAction(walkClip) : null,
+          'Sitting Idle': sitIdleClip ? mixer.clipAction(sitIdleClip) : null,
+          Typing: typingClip ? mixer.clipAction(typingClip) : null
+        };
+
+        // Pre-step mixer before first frame so T-pose NEVER flashes
+        const initialState: CharacterAnimState = shouldWalkIn && actionsRef.current.Walking ? 'Walking' : 'Idle';
+        const initialAction = actionsRef.current[initialState];
+        if (initialAction) {
+          initialAction.reset().play();
+          mixer.update(0.08);
+          activeAnimRef.current = initialState;
         }
         loaded.scene.updateMatrixWorld(true);
 
@@ -251,89 +319,180 @@ export function OfficePlayerCharacter({
     };
   }, [appearance?.skinTone, appearance?.outfitColor]);
 
-  // Reset walk-in sequence whenever walkKey or shouldWalkIn changes
+  // Initialize character position on rig ready or explicit walk-in replay
   useEffect(() => {
     if (!rig || !mixerRef.current) return;
-    walkState.current = {
-      walking: shouldWalkIn,
-      wpIndex: 1,
-      arrivedNotified: !shouldWalkIn
-    };
-
-    const group = rootGroupRef.current;
-    if (shouldWalkIn && walkActionRef.current) {
-      if (group) {
-        group.position.copy(waypoints[0]);
-        group.rotation.set(0, Math.PI / 2, 0);
-        group.updateMatrixWorld(true);
-      }
-      idleActionRef.current?.stop();
-      walkActionRef.current.reset().fadeIn(0.15).play();
-      mixerRef.current.update(0.03);
-    } else if (idleActionRef.current) {
-      if (group) {
-        group.position.set(...restingPose.pos);
-        group.rotation.set(0, restingPose.rotY, 0);
-        group.updateMatrixWorld(true);
-      }
-      walkActionRef.current?.stop();
-      idleActionRef.current.reset().fadeIn(0.2).play();
-      mixerRef.current.update(0.06);
-    }
-  }, [rig, shouldWalkIn, walkKey, waypoints, restingPose]);
-
-  useFrame((_, delta) => {
-    const dt = Math.min(delta, 0.05);
-    if (mixerRef.current) {
-      mixerRef.current.update(dt);
-    }
-
     const group = rootGroupRef.current;
     if (!group) return;
 
-    const st = walkState.current;
-    if (st.walking && st.wpIndex < waypoints.length) {
-      const target = waypoints[st.wpIndex];
-      const dir = tmpDir.current.subVectors(target, group.position);
-      const dist = dir.length();
-      const speed = 2.65;
+    if (shouldWalkIn) {
+      locoRef.current = {
+        mode: 'arrival',
+        waypoints: arrivalWaypoints,
+        wpIndex: 1,
+        speed: 0.8,
+        targetRotY: restingPose.rotY,
+        arrivedNotified: false
+      };
+      group.position.copy(arrivalWaypoints[0]);
+      group.rotation.set(0, Math.PI / 2, 0);
+      group.updateMatrixWorld(true);
+      playerPosRef?.current.copy(group.position);
+      transitionToAnim('Walking', 0.18);
+      initializedPlacementRef.current = true;
+    } else if (!initializedPlacementRef.current) {
+      locoRef.current = {
+        mode: 'idle',
+        waypoints: [],
+        wpIndex: 0,
+        speed: 0,
+        targetRotY: null,
+        arrivedNotified: true
+      };
+      group.position.set(...restingPose.pos);
+      group.rotation.set(0, restingPose.rotY, 0);
+      group.updateMatrixWorld(true);
+      playerPosRef?.current.copy(group.position);
+      transitionToAnim('Idle', 0.2);
+      initializedPlacementRef.current = true;
+    }
+  }, [rig, shouldWalkIn, walkKey, arrivalWaypoints, restingPose, playerPosRef]);
 
-      if (dist <= speed * dt) {
-        group.position.copy(target);
-        st.wpIndex += 1;
-        if (st.wpIndex >= waypoints.length) {
-          st.walking = false;
-          // Crossfade seamlessly into relaxed hands-by-side Idle posture
-          if (walkActionRef.current && idleActionRef.current) {
-            idleActionRef.current.reset().play();
-            walkActionRef.current.crossFadeTo(idleActionRef.current, 0.35, true);
-          }
-          group.rotation.y = restingPose.rotY;
-          if (!st.arrivedNotified) {
-            st.arrivedNotified = true;
-            onArrive?.();
-          }
-        }
-      } else {
-        dir.normalize();
-        group.position.addScaledVector(dir, speed * dt);
-        const horizLen = Math.hypot(dir.x, dir.z);
-        if (horizLen > 0.001) {
-          const targetYaw = Math.atan2(dir.x, dir.z);
-          // Smooth shortest-arc yaw interpolation
-          let diff = targetYaw - group.rotation.y;
-          while (diff > Math.PI) diff -= Math.PI * 2;
-          while (diff < -Math.PI) diff += Math.PI * 2;
-          group.rotation.y += diff * Math.min(1, dt * 10);
+  // Apply live click-to-move destination updates seamlessly mid-stride
+  useEffect(() => {
+    if (!rig || !moveCommand || moveCommand.id === lastMoveIdRef.current) return;
+    lastMoveIdRef.current = moveCommand.id;
+
+    if (moveCommand.path.length === 0) return;
+
+    locoRef.current = {
+      mode: 'clickMove',
+      waypoints: moveCommand.path,
+      wpIndex: 0,
+      speed: Math.max(locoRef.current.speed, 0.5),
+      targetRotY: null,
+      arrivedNotified: false
+    };
+    transitionToAnim('Walking', 0.2);
+  }, [rig, moveCommand]);
+
+  // Synchronize seated/typing posture when stationary
+  useEffect(() => {
+    if (!rig || locoRef.current.mode !== 'idle') return;
+    if (posture === 'typing' && actionsRef.current.Typing) {
+      transitionToAnim('Typing', 0.28);
+    } else if (posture === 'sitting' && actionsRef.current['Sitting Idle']) {
+      transitionToAnim('Sitting Idle', 0.28);
+    } else {
+      transitionToAnim('Idle', 0.28);
+    }
+  }, [rig, posture]);
+
+  useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.05);
+    const mixer = mixerRef.current;
+    const group = rootGroupRef.current;
+    if (!group) return;
+
+    const loco = locoRef.current;
+    const isMoving = loco.mode !== 'idle' && loco.wpIndex < loco.waypoints.length;
+
+    if (isMoving) {
+      const target = loco.waypoints[loco.wpIndex];
+      const isFinalSegment = loco.wpIndex === loco.waypoints.length - 1;
+
+      const dir = tmpDir.current.subVectors(target, group.position);
+      const horizDist = Math.hypot(dir.x, dir.z);
+
+      // Compute remaining path distance for smooth deceleration into final stop
+      let remainingTotal = horizDist;
+      if (!isFinalSegment) {
+        for (let i = loco.wpIndex; i < loco.waypoints.length - 1; i++) {
+          remainingTotal += loco.waypoints[i].distanceTo(loco.waypoints[i + 1]);
         }
       }
 
-      // Compute entrance glass door opening proximity (x near -11.88, z near 5.4)
+      const maxSpeed = 2.75;
+      const accel = 9.0;
+      const decelZone = 0.85;
+      const targetSpeed =
+        remainingTotal < decelZone
+          ? Math.max(0.65, maxSpeed * (remainingTotal / decelZone))
+          : maxSpeed;
+
+      if (loco.speed < targetSpeed) {
+        loco.speed = Math.min(targetSpeed, loco.speed + accel * dt);
+      } else {
+        loco.speed = Math.max(targetSpeed, loco.speed - accel * 1.2 * dt);
+      }
+
+      const stepDist = loco.speed * dt;
+      if (horizDist <= Math.max(0.06, stepDist)) {
+        group.position.x = target.x;
+        group.position.z = target.z;
+        group.position.y = getSurfaceHeightAt(target.x, target.z);
+        loco.wpIndex += 1;
+
+        if (loco.wpIndex >= loco.waypoints.length) {
+          const prevMode = loco.mode;
+          loco.mode = 'idle';
+          loco.speed = 0;
+
+          if (loco.targetRotY !== null) {
+            group.rotation.y = loco.targetRotY;
+          }
+
+          const restAnim: CharacterAnimState =
+            posture === 'typing' && actionsRef.current.Typing
+              ? 'Typing'
+              : posture === 'sitting' && actionsRef.current['Sitting Idle']
+                ? 'Sitting Idle'
+                : 'Idle';
+          transitionToAnim(restAnim, 0.28);
+
+          if (!loco.arrivedNotified) {
+            loco.arrivedNotified = true;
+            if (prevMode === 'arrival') {
+              onArrive?.();
+            } else {
+              onDestinationReached?.();
+            }
+          }
+        }
+      } else {
+        const nx = dir.x / horizDist;
+        const nz = dir.z / horizDist;
+        group.position.x += nx * stepDist;
+        group.position.z += nz * stepDist;
+        group.position.y = getSurfaceHeightAt(group.position.x, group.position.z);
+
+        // Smooth shortest-arc yaw turning toward movement direction
+        const targetYaw = Math.atan2(nx, nz);
+        let diff = targetYaw - group.rotation.y;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        group.rotation.y += diff * Math.min(1, dt * 10.5);
+      }
+
+      // Scale walking clip playback subtly with speed for grounded footwork
+      const walkAction = actionsRef.current.Walking;
+      if (walkAction && activeAnimRef.current === 'Walking') {
+        walkAction.timeScale = Math.max(0.65, Math.min(1.15, loco.speed / 2.5));
+      }
+
       const doorDist = Math.hypot(group.position.x - -11.88, group.position.z - 5.4);
       const doorOpen = doorDist < 2.8 ? Math.max(0, Math.min(1, (2.8 - doorDist) / 1.4)) : 0;
-      onWalkProgress?.(group.position, doorOpen, st.walking);
+      onWalkProgress?.(group.position, doorOpen, true);
     } else {
-      onWalkProgress?.(group.position, 0, false);
+      // Keep glass doors responsive if player stands near entrance
+      const doorDist = Math.hypot(group.position.x - -11.88, group.position.z - 5.4);
+      const doorOpen = doorDist < 2.4 ? Math.max(0, Math.min(1, (2.4 - doorDist) / 1.2)) : 0;
+      onWalkProgress?.(group.position, doorOpen, false);
+    }
+
+    playerPosRef?.current.copy(group.position);
+    if (mixer) {
+      mixer.update(dt);
     }
   });
 

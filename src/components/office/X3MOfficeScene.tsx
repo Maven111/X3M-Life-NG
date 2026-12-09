@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { Canvas, type ThreeEvent, useFrame, useThree } from '@react-three/fiber';
 import { ContactShadows, Environment, Lightformer, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import {
@@ -35,8 +35,9 @@ import {
   PottedPlant,
   WorkstationDesk
 } from './OfficeFurniture';
-import { OfficePlayerCharacter, type OfficeCharacterAppearance } from './OfficePlayerCharacter';
+import { OfficePlayerCharacter, type MoveCommand, type OfficeCharacterAppearance } from './OfficePlayerCharacter';
 import { AgencyDailyEncounters } from './AgencyDailyEncounters';
+import { findOfficePath } from './officeNavigation';
 
 type CameraPresetKey = 'overview' | 'entrance' | 'reception' | 'bu1' | 'bu2' | 'bu3' | 'bu4';
 
@@ -84,17 +85,25 @@ const CAMERA_PRESETS: Record<
 function CameraController({
   preset,
   moveNonce,
-  controlsRef
+  followPlayer,
+  playerPosRef,
+  controlsRef,
+  onFollowInterrupt
 }: {
   preset: CameraPresetKey;
   moveNonce: number;
+  followPlayer: boolean;
+  playerPosRef: React.MutableRefObject<THREE.Vector3>;
   controlsRef: React.MutableRefObject<any>;
+  onFollowInterrupt?: () => void;
 }) {
   const { camera, size } = useThree();
   const desiredPos = useRef(new THREE.Vector3(...CAMERA_PRESETS.overview.pos));
   const desiredTarget = useRef(new THREE.Vector3(...CAMERA_PRESETS.overview.target));
   const isLerping = useRef(false);
   const initializedRef = useRef(false);
+  const followTargetTmp = useRef(new THREE.Vector3());
+  const followDeltaTmp = useRef(new THREE.Vector3());
 
   const isPortrait = size.width < 768 || size.width / Math.max(1, size.height) < 0.85;
 
@@ -132,24 +141,48 @@ function CameraController({
         controlsRef.current.update();
       }
       isLerping.current = false;
-    } else {
+    } else if (!followPlayer) {
       isLerping.current = true;
     }
-  }, [preset, moveNonce, isPortrait, camera, controlsRef]);
+  }, [preset, moveNonce, isPortrait, camera, controlsRef, followPlayer]);
 
   useEffect(() => {
     const ctrl = controlsRef.current;
     if (!ctrl) return;
     const stop = () => {
       isLerping.current = false;
+      onFollowInterrupt?.();
     };
     ctrl.addEventListener('start', stop);
     return () => ctrl.removeEventListener('start', stop);
-  }, [controlsRef]);
+  }, [controlsRef, onFollowInterrupt]);
 
   useFrame((_, delta) => {
-    if (!isLerping.current || !controlsRef.current) return;
-    const t = Math.min(1, delta * 4.2);
+    if (!controlsRef.current) return;
+    const dt = Math.min(delta, 0.05);
+
+    if (followPlayer) {
+      isLerping.current = false;
+      followTargetTmp.current.set(
+        playerPosRef.current.x,
+        playerPosRef.current.y + 0.9,
+        playerPosRef.current.z
+      );
+      const t = Math.min(1, dt * 3.0);
+      const prevTarget = controlsRef.current.target;
+      followDeltaTmp.current.subVectors(followTargetTmp.current, prevTarget).multiplyScalar(t);
+      prevTarget.add(followDeltaTmp.current);
+      camera.position.add(followDeltaTmp.current);
+      // Keep camera safely elevated above walls & furniture
+      if (camera.position.y < 5.2) {
+        camera.position.y = THREE.MathUtils.lerp(camera.position.y, 5.2, Math.min(1, dt * 4));
+      }
+      controlsRef.current.update();
+      return;
+    }
+
+    if (!isLerping.current) return;
+    const t = Math.min(1, dt * 4.2);
     camera.position.lerp(desiredPos.current, t);
     controlsRef.current.target.lerp(desiredTarget.current, t);
     controlsRef.current.update();
@@ -162,6 +195,64 @@ function CameraController({
   });
 
   return null;
+}
+
+/**
+ * Subtle 3D destination ring + inner pulse for click/tap-to-move feedback.
+ */
+function DestinationMarker3D({
+  marker,
+  invalidRipple
+}: {
+  marker: { pos: THREE.Vector3; active: boolean } | null;
+  invalidRipple: { pos: THREE.Vector3; expiresAt: number } | null;
+}) {
+  const outerRingRef = useRef<THREE.Mesh>(null);
+  const innerDotRef = useRef<THREE.Mesh>(null);
+  const invalidRingRef = useRef<THREE.Mesh>(null);
+
+  useFrame(({ clock }) => {
+    const t = clock.getElapsedTime();
+    if (outerRingRef.current && marker?.active) {
+      const pulse = 1 + Math.sin(t * 5.2) * 0.12;
+      outerRingRef.current.scale.set(pulse, pulse, 1);
+      outerRingRef.current.rotation.z = t * 0.9;
+    }
+    if (innerDotRef.current && marker?.active) {
+      const dotPulse = 0.85 + Math.cos(t * 5.2) * 0.2;
+      innerDotRef.current.scale.set(dotPulse, dotPulse, 1);
+    }
+    if (invalidRingRef.current && invalidRipple) {
+      const remaining = Math.max(0, (invalidRipple.expiresAt - performance.now()) / 850);
+      const s = 1 + (1 - remaining) * 0.65;
+      invalidRingRef.current.scale.set(s, s, 1);
+    }
+  });
+
+  return (
+    <group>
+      {marker?.active && (
+        <group position={[marker.pos.x, marker.pos.y + 0.032, marker.pos.z]}>
+          <mesh ref={outerRingRef} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[0.26, 0.35, 28]} />
+            <meshBasicMaterial color="#F59E0B" transparent opacity={0.9} side={THREE.DoubleSide} />
+          </mesh>
+          <mesh ref={innerDotRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.004, 0]}>
+            <circleGeometry args={[0.11, 20]} />
+            <meshBasicMaterial color="#E11D48" transparent opacity={0.92} side={THREE.DoubleSide} />
+          </mesh>
+        </group>
+      )}
+      {invalidRipple && (
+        <group position={[invalidRipple.pos.x, invalidRipple.pos.y + 0.04, invalidRipple.pos.z]}>
+          <mesh ref={invalidRingRef} rotation={[-Math.PI / 2, 0, 0]}>
+            <ringGeometry args={[0.2, 0.29, 24]} />
+            <meshBasicMaterial color="#EF4444" transparent opacity={0.85} side={THREE.DoubleSide} />
+          </mesh>
+        </group>
+      )}
+    </group>
+  );
 }
 
 function ZoneSign({
@@ -316,7 +407,7 @@ function ParkedCar({
  * on top, continuous bold crimson horizontal stripe wrapping the corner, white storefront trim,
  * interlocking paved courtyard, open wrought-iron gate, bollards, foliage, & parked cars.
  */
-function ExteriorEnvironment() {
+function ExteriorEnvironment({ onFloorPointerUp }: { onFloorPointerUp?: (e: ThreeEvent<PointerEvent>) => void }) {
   const [buildingLogoTex, setBuildingLogoTex] = useState<THREE.Texture | null>(null);
 
   useEffect(() => {
@@ -361,13 +452,13 @@ function ExteriorEnvironment() {
       </mesh>
 
       {/* Exterior Interlocking Stone Forecourt outside Front Facade (x: -18.8 .. -12.1) */}
-      <mesh position={[-15.45, -0.015, 0]} receiveShadow>
+      <mesh position={[-15.45, -0.015, 0]} receiveShadow onPointerUp={onFloorPointerUp}>
         <boxGeometry args={[6.7, 0.04, 18.6]} />
         <meshStandardMaterial color="#CFC4B0" roughness={0.86} />
       </mesh>
 
       {/* Subtle Courtyard Paver Band leading from Gate straight to Glass Doors */}
-      <mesh position={[-15.45, 0.008, 5.4]} receiveShadow>
+      <mesh position={[-15.45, 0.008, 5.4]} receiveShadow onPointerUp={onFloorPointerUp}>
         <boxGeometry args={[6.7, 0.01, 2.8]} />
         <meshStandardMaterial color="#E0D8C8" roughness={0.82} />
       </mesh>
@@ -639,7 +730,7 @@ function ExteriorEnvironment() {
           <boxGeometry args={[2.8, 0.04, 3.2]} />
           <meshStandardMaterial color="#9CA3AF" roughness={0.86} />
         </mesh>
-        <mesh position={[0, 0.035, 0]} receiveShadow>
+        <mesh position={[0, 0.035, 0]} receiveShadow onPointerUp={onFloorPointerUp}>
           <boxGeometry args={[2.4, 0.03, 3.2]} />
           <meshStandardMaterial color="#D6CEC0" roughness={0.84} />
         </mesh>
@@ -1048,7 +1139,7 @@ function ReceptionArea({ doorOpenRef }: { doorOpenRef: React.MutableRefObject<nu
  * Connected Business Units (BU1, BU2, BU3) + Central Coffee & Brainstorm Hub.
  * Clean BU1/BU2/BU3 signposts (no subtitles), Road to Cannes award poster, & WE SPEAK AFRICA ethos wall.
  */
-function BusinessUnitsAndHub() {
+function BusinessUnitsAndHub({ onFloorPointerUp }: { onFloorPointerUp?: (e: ThreeEvent<PointerEvent>) => void }) {
   const ethosTex = useMemo(() => createEthosWallTexture(), []);
   const oakFloorTex = useMemo(() => createOakFloorTexture(), []);
   const bu1DisplayTex = useMemo(
@@ -1217,7 +1308,7 @@ function BusinessUnitsAndHub() {
         </mesh>
 
         {/* Warm Oak Floor atop Plinth (y = 0.485) */}
-        <mesh position={[0, 0.485, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+        <mesh position={[0, 0.485, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow onPointerUp={onFloorPointerUp}>
           <planeGeometry args={[7.0, 6.2]} />
           <meshStandardMaterial map={oakFloorTex ?? undefined} roughness={0.62} metalness={0.04} />
         </mesh>
@@ -1346,7 +1437,7 @@ function BusinessUnitsAndHub() {
 /**
  * Architectural Shell with ZERO corner overlap / z-fighting (eliminates BU1 upper-left flicker).
  */
-function OfficeArchitecture() {
+function OfficeArchitecture({ onFloorPointerUp }: { onFloorPointerUp?: (e: ThreeEvent<PointerEvent>) => void }) {
   const oakTex = useMemo(() => createOakFloorTexture(), []);
   const terrazzoTex = useMemo(() => createTerrazzoTexture(), []);
 
@@ -1367,17 +1458,17 @@ function OfficeArchitecture() {
       </mesh>
 
       {/* Main Warm Oak Studio Floor */}
-      <mesh position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+      <mesh position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow onPointerUp={onFloorPointerUp}>
         <planeGeometry args={[24, 18]} />
         <meshStandardMaterial map={oakTex ?? undefined} roughness={0.62} metalness={0.04} />
       </mesh>
 
       {/* Honed Terrazzo Reception & Circulation Runner */}
-      <mesh position={[-6.8, 0.012, 4.6]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+      <mesh position={[-6.8, 0.012, 4.6]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow onPointerUp={onFloorPointerUp}>
         <planeGeometry args={[10.2, 8.6]} />
         <meshStandardMaterial map={terrazzoTex ?? undefined} roughness={0.42} metalness={0.06} />
       </mesh>
-      <mesh position={[-0.6, 0.012, 0.2]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+      <mesh position={[-0.6, 0.012, 0.2]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow onPointerUp={onFloorPointerUp}>
         <planeGeometry args={[3.2, 17.4]} />
         <meshStandardMaterial map={terrazzoTex ?? undefined} roughness={0.42} metalness={0.06} />
       </mesh>
@@ -1536,12 +1627,27 @@ export function X3MOfficeScene({
   const [encounterTrigger, setEncounterTrigger] = useState(0);
   const [liveClockLabel, setLiveClockLabel] = useState<string>(`Day ${hiredGameDay} · 09:00 AM`);
   const [liveWalletBalance, setLiveWalletBalance] = useState<number | undefined>(walletBalance);
+  const [moveCommand, setMoveCommand] = useState<MoveCommand | null>(null);
+  const [destMarker, setDestMarker] = useState<{ pos: THREE.Vector3; active: boolean } | null>(null);
+  const [invalidRipple, setInvalidRipple] = useState<{ pos: THREE.Vector3; expiresAt: number } | null>(null);
+  const [navToast, setNavToast] = useState<string | null>(null);
+  const [followPlayer, setFollowPlayer] = useState(false);
 
   const controlsRef = useRef<any>(null);
   const doorOpenRef = useRef(0);
   const enteredBuildingRef = useRef(false);
   const shouldWalkInRef = useRef(initialArrive);
   const mobileAreaMenuRef = useRef<HTMLDivElement>(null);
+  const playerPosRef = useRef(new THREE.Vector3(3.0, 0, -4.6));
+  const pointerDownRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const moveSeqRef = useRef(0);
+  const invalidTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (invalidTimerRef.current) clearTimeout(invalidTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!mobileAreaMenuOpen) return;
@@ -1608,13 +1714,65 @@ export function X3MOfficeScene({
   }, []);
 
   const selectPreset = useCallback((next: CameraPresetKey) => {
+    setFollowPlayer(false);
     setPreset(next);
     setCameraMoveNonce((n) => n + 1);
     setMobileAreaMenuOpen(false);
   }, []);
 
+  const handleFloorPointerUp = useCallback((e: ThreeEvent<PointerEvent>) => {
+    // Ignore drag/orbit gestures
+    const down = pointerDownRef.current;
+    if (down) {
+      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      const elapsed = performance.now() - down.time;
+      if (moved > 8 || elapsed > 450) return;
+    }
+
+    // Only accept clicks/taps where the walkable floor is the closest hit (not occluded by furniture/walls/player)
+    if (e.intersections[0]?.object !== e.object) return;
+
+    e.stopPropagation();
+    const res = findOfficePath(playerPosRef.current, e.point);
+    if (!res.valid) {
+      const ripplePos = e.point.clone();
+      setInvalidRipple({ pos: ripplePos, expiresAt: performance.now() + 850 });
+      setNavToast("Can't walk there — area blocked");
+      if (invalidTimerRef.current) clearTimeout(invalidTimerRef.current);
+      invalidTimerRef.current = setTimeout(() => {
+        setInvalidRipple(null);
+        setNavToast(null);
+      }, 1300);
+      return;
+    }
+
+    setInvalidRipple(null);
+    setNavToast(null);
+    moveSeqRef.current += 1;
+    setMoveCommand({
+      id: moveSeqRef.current,
+      path: res.path,
+      destination: res.destination
+    });
+    setDestMarker({ pos: res.destination, active: true });
+    setFollowPlayer(true);
+  }, []);
+
+  const handleDestinationReached = useCallback(() => {
+    setDestMarker((prev) => (prev ? { ...prev, active: false } : null));
+  }, []);
+
+  const handleFollowInterrupt = useCallback(() => {
+    setFollowPlayer(false);
+  }, []);
+
   return (
-    <div className="fixed inset-0 w-full h-full overflow-hidden bg-[#141820] select-none">
+    <div
+      className="fixed inset-0 w-full h-full overflow-hidden bg-[#141820] select-none"
+      onPointerDown={(e) => {
+        pointerDownRef.current = { x: e.clientX, y: e.clientY, time: performance.now() };
+      }}
+    >
       {/* 3D Canvas */}
       {mounted && (
         <Canvas
@@ -1657,18 +1815,22 @@ export function X3MOfficeScene({
             <Lightformer intensity={0.6} position={[0, 12, -8]} scale={[14, 4, 1]} color="#FFFFFF" />
           </Environment>
 
-          <ExteriorEnvironment />
-          <OfficeArchitecture />
+          <ExteriorEnvironment onFloorPointerUp={handleFloorPointerUp} />
+          <OfficeArchitecture onFloorPointerUp={handleFloorPointerUp} />
           <ReceptionArea doorOpenRef={doorOpenRef} />
-          <BusinessUnitsAndHub />
+          <BusinessUnitsAndHub onFloorPointerUp={handleFloorPointerUp} />
+          <DestinationMarker3D marker={destMarker} invalidRipple={invalidRipple} />
 
           <OfficePlayerCharacter
             unitCode={unitCode}
             shouldWalkIn={shouldWalkIn}
             walkKey={walkKey}
+            moveCommand={moveCommand}
             appearance={appearance}
+            playerPosRef={playerPosRef}
             onWalkProgress={handleWalkProgress}
             onArrive={handleArriveAtBU}
+            onDestinationReached={handleDestinationReached}
           />
 
           <ContactShadows
@@ -1691,8 +1853,24 @@ export function X3MOfficeScene({
             minPolarAngle={0.26}
             maxPolarAngle={1.24}
           />
-          <CameraController preset={preset} moveNonce={cameraMoveNonce} controlsRef={controlsRef} />
+          <CameraController
+            preset={preset}
+            moveNonce={cameraMoveNonce}
+            followPlayer={followPlayer}
+            playerPosRef={playerPosRef}
+            controlsRef={controlsRef}
+            onFollowInterrupt={handleFollowInterrupt}
+          />
         </Canvas>
+      )}
+
+      {navToast && (
+        <div
+          role="status"
+          className="pointer-events-none fixed bottom-20 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-[#181C24]/95 border border-rose-500/45 text-xs font-display font-semibold text-rose-200 shadow-elevation-3 animate-in fade-in duration-150"
+        >
+          {navToast}
+        </div>
       )}
 
       {/* =====================================================================
