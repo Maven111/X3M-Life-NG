@@ -3,13 +3,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Mail, FileText, Sparkles, X, CheckCircle2 } from 'lucide-react';
 import { BrandLogo, Badge, Button } from '@/components/ui';
-import type { NotificationItemDTO, OfferLetterPayload } from '@/services/notification.service';
+import type {
+  NotificationItemDTO,
+  OfferLetterPayload,
+  QueryLetterPayload
+} from '@/services/notification.service';
 
 export interface NotificationCenterProps {
   initialNotifications: NotificationItemDTO[];
+  incomingNotification?: NotificationItemDTO | null;
 }
 
-export function NotificationCenter({ initialNotifications }: NotificationCenterProps) {
+export function NotificationCenter({
+  initialNotifications,
+  incomingNotification = null
+}: NotificationCenterProps) {
   const [notifications, setNotifications] = useState<NotificationItemDTO[]>(initialNotifications);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [showEntryPopup, setShowEntryPopup] = useState<boolean>(() =>
@@ -17,6 +25,25 @@ export function NotificationCenter({ initialNotifications }: NotificationCenterP
   );
   const [activeLetter, setActiveLetter] = useState<NotificationItemDTO | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const lastIncomingIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!incomingNotification || incomingNotification.id === lastIncomingIdRef.current) return;
+    lastIncomingIdRef.current = incomingNotification.id;
+    setNotifications((prev) =>
+      prev.some((n) => n.id === incomingNotification.id)
+        ? prev
+        : [incomingNotification, ...prev]
+    );
+    if (
+      incomingNotification.type === 'HR_NOTICE' &&
+      incomingNotification.payload &&
+      'kind' in incomingNotification.payload &&
+      incomingNotification.payload.kind === 'QUERY'
+    ) {
+      setActiveLetter(incomingNotification);
+    }
+  }, [incomingNotification]);
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
   const unreadOffer = notifications.find((n) => n.type === 'OFFER_LETTER' && !n.isRead) ?? null;
@@ -55,7 +82,17 @@ export function NotificationCenter({ initialNotifications }: NotificationCenterP
     void markNotificationRead(notification);
   };
 
-  const offerPayload: OfferLetterPayload | null = activeLetter?.payload ?? null;
+  const isQueryPayload = (
+    p: NotificationItemDTO['payload']
+  ): p is QueryLetterPayload => Boolean(p && 'kind' in p && p.kind === 'QUERY');
+
+  const queryPayload: QueryLetterPayload | null = isQueryPayload(activeLetter?.payload ?? null)
+    ? (activeLetter!.payload as QueryLetterPayload)
+    : null;
+  const offerPayload: OfferLetterPayload | null =
+    activeLetter?.payload && !isQueryPayload(activeLetter.payload)
+      ? (activeLetter.payload as OfferLetterPayload)
+      : null;
 
   return (
     <>
@@ -245,13 +282,63 @@ export function NotificationCenter({ initialNotifications }: NotificationCenterP
                   X3M IDEAS
                 </div>
                 <h2 className="mt-1.5 text-lg sm:text-xl font-display font-extrabold tracking-wide text-[#111827] uppercase">
-                  OFFER OF APPOINTMENT
+                  {queryPayload
+                    ? 'OFFICIAL HR QUERY'
+                    : offerPayload
+                    ? 'OFFER OF APPOINTMENT'
+                    : activeLetter.title}
                 </h2>
                 <div className="mt-3 h-px w-20 bg-brand-gradient-primary rounded-full" />
               </div>
 
-              {/* Official Offer Letter Copy */}
-              {offerPayload ? (
+              {/* Official Brand Letter Copy (Query or Offer Letter) */}
+              {queryPayload ? (
+                <div className="mt-6 space-y-4 text-sm sm:text-[15px] leading-relaxed font-body text-[#374151]">
+                  <p className="font-semibold text-[#111827]">
+                    Dear {queryPayload.playerName},
+                  </p>
+
+                  <p>
+                    This serves as an official{' '}
+                    <strong className="font-semibold text-[#E11D48]">Human Resources Query</strong>{' '}
+                    issued to you in your capacity as{' '}
+                    <strong className="font-semibold text-[#111827]">{queryPayload.jobTitle}</strong>{' '}
+                    in <strong className="font-semibold text-[#111827]">{queryPayload.businessUnit}</strong>{' '}
+                    on <strong className="font-semibold text-[#111827]">{queryPayload.issuedDate}</strong>.
+                  </p>
+
+                  <p>
+                    Our agency attendance log indicates that you have missed{' '}
+                    <strong className="font-semibold text-[#111827]">
+                      {queryPayload.missedCount} consecutive{' '}
+                      {queryPayload.category === 'TGIT'
+                        ? 'TGIT (Thank God It\'s Thursday)'
+                        : 'BU Morning Alignment'}
+                    </strong>{' '}
+                    sessions, incurring a cumulative deduction of{' '}
+                    <strong className="font-semibold text-[#E11D48]">
+                      ₦{queryPayload.penaltyTotal.toLocaleString()}
+                    </strong>
+                    .
+                  </p>
+
+                  <p>
+                    At <strong className="font-semibold text-[#111827]">X3M Ideas Creative Limited</strong>,
+                    showing up for your Business Unit and our shared agency culture is essential to
+                    great creative work. Please ensure full attendance at upcoming sessions to avoid
+                    further disciplinary action.
+                  </p>
+
+                  <div className="pt-4 border-t border-[#E5E7EB]">
+                    <div className="text-xs font-display font-extrabold tracking-wider text-[#E11D48] uppercase">
+                      HUMAN RESOURCES
+                    </div>
+                    <div className="text-xs font-semibold text-[#111827] mt-0.5">
+                      X3M Ideas Creative Limited.
+                    </div>
+                  </div>
+                </div>
+              ) : offerPayload ? (
                 <div className="mt-6 space-y-4 text-sm sm:text-[15px] leading-relaxed font-body text-[#374151]">
                   <p className="font-semibold text-[#111827]">
                     Dear {offerPayload.playerName},

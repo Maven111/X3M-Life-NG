@@ -1,15 +1,27 @@
 import * as THREE from 'three';
 
 /**
- * Navigation & Pathfinding Module for the 3D X3M Ideas HQ Office.
+ * Navigation, Sliding Collision & Zone Detection for 3D X3M Ideas HQ.
  *
- * Uses a 0.40m 2D grid over the connected walkable world (Exterior Forecourt,
- * Main Studio Floor, BU3->BU4 Lead-In Road + Stairs, and BU4 Annex), inflated by
- * the character footprint radius (0.36m), with 8-directional A* + line-of-sight
- * string pulling for smooth, natural trajectories around all walls & furniture.
+ * - 0.35m grid over all connected walkable spaces (Exterior Forecourt, Reception,
+ *   BU1, BU2, BU3, BU3->BU4 Lead-In Road + Stairs, and BU4 Annex).
+ * - Solid obstacles (walls, desks, chairs, planters, lounge, cars) are inflated by
+ *   `CHARACTER_RADIUS` (0.42m) so the character never clips through furniture.
+ * - Clicking anywhere (even directly on a desk/obstacle) smoothly snaps to the nearest
+ *   valid walkable point beside it so movement NEVER fails with "area blocked".
+ * - Provides `resolveSlidingMovement` for smooth WASD / Arrow-key navigation.
  */
 
-export const NAV_CELL_SIZE = 0.4;
+export type OfficeZoneKey =
+  | 'reception'
+  | 'bu1'
+  | 'bu2'
+  | 'bu3'
+  | 'bu4'
+  | 'barista'
+  | 'gate';
+
+export const NAV_CELL_SIZE = 0.35;
 export const NAV_MIN_X = -18.8;
 export const NAV_MAX_X = 12.8;
 export const NAV_MIN_Z = -9.2;
@@ -18,7 +30,7 @@ export const NAV_MAX_Z = 19.2;
 export const NAV_COLS = Math.ceil((NAV_MAX_X - NAV_MIN_X) / NAV_CELL_SIZE);
 export const NAV_ROWS = Math.ceil((NAV_MAX_Z - NAV_MIN_Z) / NAV_CELL_SIZE);
 
-const CHARACTER_RADIUS = 0.36;
+const CHARACTER_RADIUS = 0.34;
 
 interface Rect2D {
   minX: number;
@@ -40,28 +52,21 @@ function pointInRect(x: number, z: number, r: Rect2D): boolean {
   return x >= r.minX && x <= r.maxX && z >= r.minZ && z <= r.maxZ;
 }
 
-/**
- * Connected walkable floor zones (shrunk inward slightly by character footprint at walls/edges).
- */
 const WALKABLE_ZONES: Rect2D[] = [
-  // 1. Exterior Interlocking Forecourt (between compound gate & glass doors)
-  { minX: -18.0, maxX: -12.35, minZ: -8.6, maxZ: 8.6 },
-  // 2. Compound Gate Portal (opening at x = -17.4, z = 3.7..7.1)
+  // 1. Exterior Interlocking Forecourt
+  { minX: -18.0, maxX: -12.35, minZ: -8.55, maxZ: 8.55 },
+  // 2. Compound Gate Portal
   { minX: -18.2, maxX: -16.8, minZ: 4.15, maxZ: 6.65 },
-  // 3. Reception Sliding Glass Door Portal (x = -12.0, z = 4.1..6.7)
+  // 3. Reception Sliding Glass Door Portal
   { minX: -12.6, maxX: -11.4, minZ: 4.3, maxZ: 6.5 },
   // 4. Main Studio Interior Floor (Reception + BU1 + BU2 + BU3)
   { minX: -11.55, maxX: 11.55, minZ: -8.55, maxZ: 8.55 },
   // 5. BU3 -> BU4 Lead-In Road & Short Entry Stairs
   { minX: 5.35, maxX: 7.05, minZ: 8.3, maxZ: 12.6 },
   // 6. BU4 Side Break-Away Elevated Floor (y = 0.48)
-  { minX: 2.95, maxX: 9.3, minZ: 12.5, maxZ: 18.45 }
+  { minX: 2.95, maxX: 9.25, minZ: 12.5, maxZ: 18.45 }
 ];
 
-/**
- * Static solid obstacles derived directly from X3MOfficeScene geometry,
- * expanded by `CHARACTER_RADIUS` (0.36m) so the character never clips.
- */
 const SOLID_OBSTACLES: Rect2D[] = [
   // Compound fence at x = -17.4 (north & south of open gate)
   { minX: -17.6 - CHARACTER_RADIUS, maxX: -17.2 + CHARACTER_RADIUS, minZ: -9.5, maxZ: 3.95 + CHARACTER_RADIUS },
@@ -80,9 +85,9 @@ const SOLID_OBSTACLES: Rect2D[] = [
   rectCenter(-16.6, 8.5, 0.7, 0.7, CHARACTER_RADIUS),
 
   // Reception: Branding Wall, Fluted Desk, Receptionist Chair, Visitor Lounge
-  rectCenter(-6.8, 1.0, 5.7, 0.34, CHARACTER_RADIUS),
-  rectCenter(-6.8, 3.15, 3.6, 1.02, CHARACTER_RADIUS),
-  rectCenter(-6.35, 2.33, 0.72, 0.72, CHARACTER_RADIUS),
+  rectCenter(-6.8, 1.0, 5.75, 0.4, CHARACTER_RADIUS),
+  rectCenter(-6.8, 3.15, 3.65, 1.08, CHARACTER_RADIUS),
+  rectCenter(-6.35, 2.33, 0.76, 0.76, CHARACTER_RADIUS),
   // Visitor Lounge (Sofa, Coffee Table, Armchair)
   rectCenter(-6.8, 7.3, 2.45, 0.95, CHARACTER_RADIUS),
   rectCenter(-6.8, 6.2, 1.35, 1.35, CHARACTER_RADIUS),
@@ -92,32 +97,33 @@ const SOLID_OBSTACLES: Rect2D[] = [
   rectCenter(-3.3, 1.3, 0.75, 0.75, CHARACTER_RADIUS),
   rectCenter(-9.9, 7.6, 0.7, 0.7, CHARACTER_RADIUS),
 
-  // Central Barista & Pantry Island + Stools
-  rectCenter(-0.6, -0.5, 2.45, 1.25, CHARACTER_RADIUS),
-  rectCenter(0.75, -0.5, 0.7, 2.1, CHARACTER_RADIUS),
+  // Snooker Table between BU1 & BU2 (at [-0.6, -4.4])
+  rectCenter(-0.6, -4.4, 1.54, 2.72, CHARACTER_RADIUS),
+  // Water Dispenser near BU3 at edge of reception/circulation floor
+  rectCenter(1.28, 4.9, 0.44, 0.44, CHARACTER_RADIUS),
 
   // BU1 Workstations (around [-6.8, -4.8]) & Planter Divider
-  rectCenter(-7.8, -5.85, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(-5.8, -5.85, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(-7.8, -3.75, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(-5.8, -3.75, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(-3.55, -4.8, 0.55, 3.65, CHARACTER_RADIUS),
+  rectCenter(-7.8, -5.85, 1.72, 1.42, CHARACTER_RADIUS),
+  rectCenter(-5.8, -5.85, 1.72, 1.42, CHARACTER_RADIUS),
+  rectCenter(-7.8, -3.75, 1.72, 1.42, CHARACTER_RADIUS),
+  rectCenter(-5.8, -3.75, 1.72, 1.42, CHARACTER_RADIUS),
+  rectCenter(-3.55, -4.8, 0.6, 3.7, CHARACTER_RADIUS),
 
   // BU2 Workstations (around [5.8, -4.8]), Brainstorm Table & Planter Divider
-  rectCenter(3.9, -5.85, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(5.9, -5.85, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(3.9, -3.75, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(5.9, -3.75, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(8.95, -5.1, 2.7, 2.7, CHARACTER_RADIUS), // Round table + 4 chairs
-  rectCenter(6.4, -1.55, 4.25, 0.55, CHARACTER_RADIUS),
+  rectCenter(3.9, -5.85, 1.72, 1.42, CHARACTER_RADIUS),
+  rectCenter(5.9, -5.85, 1.72, 1.42, CHARACTER_RADIUS),
+  rectCenter(3.9, -3.75, 1.72, 1.42, CHARACTER_RADIUS),
+  rectCenter(5.9, -3.75, 1.72, 1.42, CHARACTER_RADIUS),
+  rectCenter(8.95, -5.1, 2.75, 2.75, CHARACTER_RADIUS),
+  rectCenter(6.4, -1.55, 4.3, 0.6, CHARACTER_RADIUS),
 
   // BU3 Workstations (around [5.8, 3.6]), Signpost & Ring Light
-  rectCenter(4.3, 2.55, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(6.3, 2.55, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(4.3, 4.65, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(6.3, 4.65, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(2.45, 3.6, 0.35, 0.35, CHARACTER_RADIUS),
-  rectCenter(9.0, 3.95, 0.55, 0.55, CHARACTER_RADIUS),
+  rectCenter(4.3, 2.55, 1.72, 1.42, CHARACTER_RADIUS),
+  rectCenter(6.3, 2.55, 1.72, 1.42, CHARACTER_RADIUS),
+  rectCenter(4.3, 4.65, 1.72, 1.42, CHARACTER_RADIUS),
+  rectCenter(6.3, 4.65, 1.72, 1.42, CHARACTER_RADIUS),
+  rectCenter(2.45, 3.6, 0.4, 0.4, CHARACTER_RADIUS),
+  rectCenter(9.0, 3.95, 0.6, 0.6, CHARACTER_RADIUS),
 
   // Studio Corner Potted Plants
   rectCenter(-10.8, -7.8, 0.75, 0.75, CHARACTER_RADIUS),
@@ -126,15 +132,15 @@ const SOLID_OBSTACLES: Rect2D[] = [
   rectCenter(1.4, 6.8, 0.7, 0.7, CHARACTER_RADIUS),
 
   // BU4 Workstations (around [6.2, 15.6]) & Plants
-  rectCenter(5.0, 14.7, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(7.0, 14.7, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(5.0, 16.75, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(7.0, 16.75, 1.65, 1.35, CHARACTER_RADIUS),
-  rectCenter(8.8, 13.2, 0.7, 0.7, CHARACTER_RADIUS),
-  rectCenter(8.8, 18.0, 0.7, 0.7, CHARACTER_RADIUS)
+  rectCenter(5.0, 14.7, 1.56, 1.2, CHARACTER_RADIUS),
+  rectCenter(7.0, 14.7, 1.56, 1.2, CHARACTER_RADIUS),
+  rectCenter(5.0, 16.75, 1.56, 1.2, CHARACTER_RADIUS),
+  rectCenter(7.0, 16.75, 1.56, 1.2, CHARACTER_RADIUS),
+  rectCenter(8.8, 13.2, 0.45, 0.45, CHARACTER_RADIUS),
+  rectCenter(8.8, 18.0, 0.45, 0.45, CHARACTER_RADIUS)
 ];
 
-function isPointWalkableRaw(x: number, z: number): boolean {
+export function isPointWalkable(x: number, z: number): boolean {
   let inZone = false;
   for (let i = 0; i < WALKABLE_ZONES.length; i++) {
     if (pointInRect(x, z, WALKABLE_ZONES[i])) {
@@ -150,16 +156,13 @@ function isPointWalkableRaw(x: number, z: number): boolean {
   return true;
 }
 
-/**
- * Precomputed static walkability grid (1 = walkable, 0 = blocked).
- */
 const NAV_GRID: Uint8Array = (() => {
   const grid = new Uint8Array(NAV_COLS * NAV_ROWS);
   for (let r = 0; r < NAV_ROWS; r++) {
     const z = NAV_MIN_Z + (r + 0.5) * NAV_CELL_SIZE;
     for (let c = 0; c < NAV_COLS; c++) {
       const x = NAV_MIN_X + (c + 0.5) * NAV_CELL_SIZE;
-      grid[r * NAV_COLS + c] = isPointWalkableRaw(x, z) ? 1 : 0;
+      grid[r * NAV_COLS + c] = isPointWalkable(x, z) ? 1 : 0;
     }
   }
   return grid;
@@ -183,8 +186,7 @@ function isCellWalkable(c: number, r: number): boolean {
 }
 
 /**
- * Returns exact ground Y height at world (x, z), smoothly interpolating up the
- * BU3 -> BU4 entry stairs so the character never floats or sinks.
+ * Exact floor elevation at world (x, z), smoothly ramping up the BU3 -> BU4 stairs.
  */
 export function getSurfaceHeightAt(x: number, z: number): number {
   if (x >= 4.7 && x <= 7.7) {
@@ -201,32 +203,149 @@ export function getSurfaceHeightAt(x: number, z: number): number {
 }
 
 /**
- * Checks straight-line clearance between two world coordinates against the nav grid.
+ * Sliding collision resolution for keyboard (WASD / Arrow) movement so the player
+ * never clips through furniture, desks, or walls and glides cleanly along edges.
+ */
+export function resolveSlidingMovement(
+  currX: number,
+  currZ: number,
+  nextX: number,
+  nextZ: number
+): { x: number; z: number } {
+  if (isPointWalkable(nextX, nextZ)) {
+    return { x: nextX, z: nextZ };
+  }
+  if (isPointWalkable(nextX, currZ)) {
+    return { x: nextX, z: currZ };
+  }
+  if (isPointWalkable(currX, nextZ)) {
+    return { x: currX, z: nextZ };
+  }
+  return { x: currX, z: currZ };
+}
+
+/**
+ * Checks straight-line clearance between two points with side-margin checks so
+ * diagonal smoothing never grazes furniture corners.
  */
 function hasLineOfSight(ax: number, az: number, bx: number, bz: number): boolean {
-  const dist = Math.hypot(bx - ax, bz - az);
-  const steps = Math.max(2, Math.ceil(dist / (NAV_CELL_SIZE * 0.45)));
+  const dx = bx - ax;
+  const dz = bz - az;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 0.001) return true;
+  const px = (-dz / dist) * 0.16;
+  const pz = (dx / dist) * 0.16;
+  const steps = Math.max(3, Math.ceil(dist / 0.12));
   for (let i = 0; i <= steps; i++) {
     const t = i / steps;
-    const x = ax + (bx - ax) * t;
-    const z = az + (bz - az) * t;
-    if (!isPointWalkableRaw(x, z)) return false;
+    const x = ax + dx * t;
+    const z = az + dz * t;
+    if (!isPointWalkable(x, z)) return false;
+    if (!isPointWalkable(x + px, z + pz)) return false;
+    if (!isPointWalkable(x - px, z - pz)) return false;
   }
   return true;
 }
 
-function findNearestWalkableCell(c0: number, r0: number, maxRadius = 2): { c: number; r: number } | null {
+function findClosestWalkableCellToPoint(worldX: number, worldZ: number, maxRadius = 24): { c: number; r: number } | null {
+  const { c: c0, r: r0 } = toGrid(worldX, worldZ);
   if (isCellWalkable(c0, r0)) return { c: c0, r: r0 };
-  for (let rad = 1; rad <= maxRadius; rad++) {
-    for (let dr = -rad; dr <= rad; dr++) {
-      for (let dc = -rad; dc <= rad; dc++) {
-        if (Math.abs(dr) !== rad && Math.abs(dc) !== rad) continue;
-        const nc = c0 + dc;
-        const nr = r0 + dr;
-        if (isCellWalkable(nc, nr)) return { c: nc, r: nr };
+
+  let best: { c: number; r: number } | null = null;
+  let bestDistSq = Infinity;
+
+  for (let dr = -maxRadius; dr <= maxRadius; dr++) {
+    for (let dc = -maxRadius; dc <= maxRadius; dc++) {
+      const nc = c0 + dc;
+      const nr = r0 + dr;
+      if (!isCellWalkable(nc, nr)) continue;
+      const wx = NAV_MIN_X + (nc + 0.5) * NAV_CELL_SIZE;
+      const wz = NAV_MIN_Z + (nr + 0.5) * NAV_CELL_SIZE;
+      const dSq = (wx - worldX) * (wx - worldX) + (wz - worldZ) * (wz - worldZ);
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = { c: nc, r: nr };
       }
     }
   }
+  if (best) return best;
+
+  // Full-grid fallback so clicking anywhere in the 3D scene always snaps cleanly
+  for (let nr = 0; nr < NAV_ROWS; nr++) {
+    for (let nc = 0; nc < NAV_COLS; nc++) {
+      if (!isCellWalkable(nc, nr)) continue;
+      const wx = NAV_MIN_X + (nc + 0.5) * NAV_CELL_SIZE;
+      const wz = NAV_MIN_Z + (nr + 0.5) * NAV_CELL_SIZE;
+      const dSq = (wx - worldX) * (wx - worldX) + (wz - worldZ) * (wz - worldZ);
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        best = { c: nc, r: nr };
+      }
+    }
+  }
+  return best;
+}
+
+export interface AssignedDeskInfo {
+  unitCode: 'BU1' | 'BU2' | 'BU3' | 'BU4';
+  deskPos: [number, number, number];
+  seatPos: [number, number, number];
+  seatRotY: number;
+  standPos: [number, number, number];
+}
+
+/**
+ * Every player has a dedicated assigned workstation desk inside their Business Unit.
+ */
+export function getAssignedDeskInfo(unitCode?: string): AssignedDeskInfo {
+  const unit = (unitCode || 'BU2').toUpperCase();
+  if (unit === 'BU1') {
+    return {
+      unitCode: 'BU1',
+      deskPos: [-5.8, 0, -3.75],
+      seatPos: [-5.8, 0, -4.37],
+      seatRotY: 0,
+      standPos: [-5.8, 0, -2.5]
+    };
+  }
+  if (unit === 'BU3') {
+    return {
+      unitCode: 'BU3',
+      deskPos: [4.3, 0, 4.65],
+      seatPos: [4.3, 0, 4.03],
+      seatRotY: 0,
+      standPos: [4.3, 0, 5.9]
+    };
+  }
+  if (unit === 'BU4') {
+    return {
+      unitCode: 'BU4',
+      deskPos: [5.0, 0.48, 16.75],
+      seatPos: [5.0, 0.48, 16.13],
+      seatRotY: 0,
+      standPos: [3.4, 0.48, 15.6]
+    };
+  }
+  return {
+    unitCode: 'BU2',
+    deskPos: [3.9, 0, -3.75],
+    seatPos: [3.9, 0, -4.37],
+    seatRotY: 0,
+    standPos: [3.9, 0, -2.5]
+  };
+}
+
+/**
+ * Classifies which interactive office area a clicked 3D world point belongs to.
+ */
+export function classifyClickedZone(x: number, z: number): OfficeZoneKey | null {
+  if (x < -12.0) return 'gate';
+  if (x >= 2.2 && x <= 10.4 && z >= 11.4 && z <= 19.2) return 'bu4';
+  if (x >= -2.5 && x <= 2.2 && z >= -2.5 && z <= 1.5) return 'barista';
+  if (x >= -11.8 && x <= -2.4 && z >= 0.4 && z <= 8.8) return 'reception';
+  if (x >= -11.8 && x <= -2.4 && z >= -8.8 && z <= -1.0) return 'bu1';
+  if (x >= 1.5 && x <= 11.8 && z >= -8.8 && z <= -1.0) return 'bu2';
+  if (x >= 1.5 && x <= 11.8 && z >= 0.4 && z <= 8.8) return 'bu3';
   return null;
 }
 
@@ -237,31 +356,33 @@ export interface OfficePathResult {
 }
 
 /**
- * Computes an obstacle-free, string-pulled path from `from` to `to` using 8-way A*.
- * Rejects points outside walkable areas or deep inside solid obstacles.
+ * Computes an obstacle-free A* path from `from` to any clicked point `to`.
+ * Automatically snaps obstacle/furniture clicks to the nearest valid standing
+ * tile right next to the clicked object so the character always moves smoothly.
  */
 export function findOfficePath(from: THREE.Vector3, to: THREE.Vector3): OfficePathResult {
-  const startRaw = toGrid(from.x, from.z);
-  const startCell = findNearestWalkableCell(startRaw.c, startRaw.r, 3);
+  const startCell = isPointWalkable(from.x, from.z)
+    ? toGrid(from.x, from.z)
+    : findClosestWalkableCellToPoint(from.x, from.z, 8);
   if (!startCell) {
     return { valid: false, path: [], destination: to.clone() };
   }
 
-  // Only allow small edge snap (1 cell = 0.4m) so clicking on furniture/walls stays rejected
-  const targetRaw = toGrid(to.x, to.z);
-  const goalCell = isPointWalkableRaw(to.x, to.z)
-    ? targetRaw
-    : findNearestWalkableCell(targetRaw.c, targetRaw.r, 1);
+  const targetExactWalkable = isPointWalkable(to.x, to.z);
+  const rawGoalCell = toGrid(to.x, to.z);
+  const goalCell =
+    targetExactWalkable && isCellWalkable(rawGoalCell.c, rawGoalCell.r)
+      ? rawGoalCell
+      : findClosestWalkableCellToPoint(to.x, to.z, 24);
 
   if (!goalCell || !isCellWalkable(goalCell.c, goalCell.r)) {
     return { valid: false, path: [], destination: to.clone() };
   }
 
-  const destVec = isPointWalkableRaw(to.x, to.z)
+  const destVec = targetExactWalkable
     ? new THREE.Vector3(to.x, getSurfaceHeightAt(to.x, to.z), to.z)
     : toWorld(goalCell.c, goalCell.r);
 
-  // Fast-path straight line when clear and on same elevation plane
   if (hasLineOfSight(from.x, from.z, destVec.x, destVec.z)) {
     return {
       valid: true,
@@ -299,7 +420,6 @@ export function findOfficePath(from: THREE.Vector3, to: THREE.Vector3): OfficePa
 
   let found = false;
   while (open.length > 0) {
-    // Pop lowest fScore index
     let bestPos = 0;
     for (let i = 1; i < open.length; i++) {
       if (fScore[open[i]] < fScore[open[bestPos]]) bestPos = i;
@@ -324,7 +444,6 @@ export function findOfficePath(from: THREE.Vector3, to: THREE.Vector3): OfficePa
       const nr = cr + dr;
       if (!isCellWalkable(nc, nr)) continue;
 
-      // Prevent diagonal corner cutting across adjacent obstacles
       if (dc !== 0 && dr !== 0) {
         if (!isCellWalkable(cc + dc, cr) || !isCellWalkable(cc, cr + dr)) continue;
       }
@@ -349,7 +468,6 @@ export function findOfficePath(from: THREE.Vector3, to: THREE.Vector3): OfficePa
     return { valid: false, path: [], destination: to.clone() };
   }
 
-  // Reconstruct raw path
   const rawPoints: THREE.Vector3[] = [];
   let trace = goalIdx;
   while (trace !== -1 && trace !== startIdx) {
@@ -365,7 +483,6 @@ export function findOfficePath(from: THREE.Vector3, to: THREE.Vector3): OfficePa
     rawPoints.push(destVec);
   }
 
-  // String-pull / line-of-sight smoothing for natural straight/diagonal runs
   const smoothed: THREE.Vector3[] = [];
   let anchor = from.clone();
   let i = 0;
@@ -389,4 +506,3 @@ export function findOfficePath(from: THREE.Vector3, to: THREE.Vector3): OfficePa
     destination: destVec
   };
 }
-

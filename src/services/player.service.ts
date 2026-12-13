@@ -437,9 +437,85 @@ export class PlayerService {
     });
   }
 
+  private static readonly FALLBACK_ONBOARDING_OPTIONS = {
+    careerTracks: [
+      {
+        code: 'COPYWRITING',
+        name: 'Copywriting',
+        description:
+          'Craft sharp campaign headlines, scripts, brand manifestos, and witty African storytelling.',
+        entryRole: {
+          title: 'Junior Copywriter',
+          level: 1,
+          gradeLevel: 'Ignite',
+          description: 'Entry-level creative writer supporting flagship brand briefs.',
+          salaryBand: { minSalary: 150000, maxSalary: 220000, currency: 'NGN' }
+        }
+      },
+      {
+        code: 'ART_DIRECTION',
+        name: 'Art Direction',
+        description:
+          'Shape visual identities, key art, layout systems, and bold campaign aesthetics.',
+        entryRole: {
+          title: 'Junior Art Director',
+          level: 1,
+          gradeLevel: 'Ignite',
+          description: 'Entry-level visual designer crafting campaign boards and social art.',
+          salaryBand: { minSalary: 150000, maxSalary: 220000, currency: 'NGN' }
+        }
+      },
+      {
+        code: 'BRAND_STRATEGY',
+        name: 'Brand Strategy',
+        description:
+          'Uncover Lagos consumer insights, sharpen brand positioning, and anchor winning pitch decks.',
+        entryRole: {
+          title: 'Junior Brand Strategist',
+          level: 1,
+          gradeLevel: 'Ignite',
+          description: 'Entry-level strategist conducting audience research and creative briefs.',
+          salaryBand: { minSalary: 160000, maxSalary: 230000, currency: 'NGN' }
+        }
+      },
+      {
+        code: 'DIGITAL_STRATEGY',
+        name: 'Digital & Social Strategy',
+        description:
+          'Lead viral rollouts, social storytelling, creator campaigns, and performance growth.',
+        entryRole: {
+          title: 'Junior Digital Strategist',
+          level: 1,
+          gradeLevel: 'Ignite',
+          description: 'Entry-level digital planner driving social campaigns and analytics.',
+          salaryBand: { minSalary: 150000, maxSalary: 220000, currency: 'NGN' }
+        }
+      },
+      {
+        code: 'ACCOUNT_MANAGEMENT',
+        name: 'Account Management',
+        description:
+          'Bridge clients and creative teams, champion bold ideas, and keep every brief on schedule.',
+        entryRole: {
+          title: 'Junior Account Executive',
+          level: 1,
+          gradeLevel: 'Ignite',
+          description: 'Entry-level client partner coordinating agency deliverables.',
+          salaryBand: { minSalary: 150000, maxSalary: 220000, currency: 'NGN' }
+        }
+      }
+    ],
+    businessUnits: [
+      { code: 'BU1', name: 'Business Unit 1', description: 'Flagship Creative & Brand Campaigns' },
+      { code: 'BU2', name: 'Business Unit 2', description: 'Fintech, Strategy & Growth Pitches' },
+      { code: 'BU3', name: 'Business Unit 3', description: 'Digital, Social & Motion Studio' },
+      { code: 'BU4', name: 'Business Unit 4', description: 'Experiential & Brand Activations' }
+    ]
+  };
+
   /**
-   * Load configurable onboarding options from PostgreSQL with a 5-minute in-memory TTL cache
-   * so repeated visits to `/onboarding` do not incur remote database latency.
+   * Load configurable onboarding options from PostgreSQL with an in-memory TTL cache
+   * and fast 3s timeout fallback so `/onboarding` never hangs or fails with "track not found".
    */
   public static async getOnboardingOptions() {
     const now = Date.now();
@@ -450,12 +526,29 @@ export class PlayerService {
       return PlayerService.onboardingOptionsCache.data;
     }
 
-    const data = await PlayerService.fetchOnboardingOptionsFromDb();
+    try {
+      const dbPromise = PlayerService.fetchOnboardingOptionsFromDb();
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('DB_OPTIONS_TIMEOUT')), 3000)
+      );
+      const data = await Promise.race([dbPromise, timeoutPromise]);
+      if (data.careerTracks.length > 0) {
+        PlayerService.onboardingOptionsCache = {
+          data,
+          expiresAt: now + PlayerService.ONBOARDING_OPTIONS_TTL_MS
+        };
+        return data;
+      }
+    } catch (err) {
+      console.warn('[PlayerService.getOnboardingOptions] Falling back to canonical tracks:', err);
+    }
+
+    // Cache fallback briefly (30s) so live DB resumes automatically once reachable
     PlayerService.onboardingOptionsCache = {
-      data,
-      expiresAt: now + PlayerService.ONBOARDING_OPTIONS_TTL_MS
+      data: PlayerService.FALLBACK_ONBOARDING_OPTIONS,
+      expiresAt: now + 30 * 1000
     };
-    return data;
+    return PlayerService.FALLBACK_ONBOARDING_OPTIONS;
   }
 
   private static async fetchOnboardingOptionsFromDb() {

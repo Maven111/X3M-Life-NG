@@ -2,6 +2,7 @@ import { prisma } from '@/lib/prisma';
 import { NotificationType, Prisma } from '@prisma/client';
 
 export interface OfferLetterPayload {
+  kind?: 'OFFER';
   playerName: string;
   jobTitle: string;
   businessUnit: string;
@@ -10,12 +11,25 @@ export interface OfferLetterPayload {
   startDate: string;
 }
 
+export interface QueryLetterPayload {
+  kind: 'QUERY';
+  playerName: string;
+  jobTitle: string;
+  businessUnit: string;
+  category: 'BU_ALIGNMENT' | 'TGIT';
+  missedCount: number;
+  penaltyTotal: number;
+  issuedDate: string;
+}
+
+export type NotificationPayload = OfferLetterPayload | QueryLetterPayload;
+
 export interface NotificationItemDTO {
   id: string;
   type: NotificationType;
   title: string;
   message: string;
-  payload: OfferLetterPayload | null;
+  payload: NotificationPayload | null;
   isRead: boolean;
   readAt: string | null;
   createdAt: string;
@@ -71,7 +85,7 @@ export class NotificationService {
       type: n.type,
       title: n.title,
       message: n.message,
-      payload: (n.payload as OfferLetterPayload | null) ?? null,
+      payload: (n.payload as NotificationPayload | null) ?? null,
       isRead: n.isRead,
       readAt: n.readAt ? n.readAt.toISOString() : null,
       createdAt: n.createdAt.toISOString()
@@ -112,6 +126,41 @@ export class NotificationService {
         isRead: false
       }
     });
+  }
+
+  /**
+   * Persist a new in-game notification (reminder or official HR query) for a player.
+   */
+  public static async createForPlayer(input: {
+    playerId: string;
+    type: NotificationType;
+    title: string;
+    message: string;
+    payload?: NotificationPayload | null;
+  }): Promise<NotificationItemDTO> {
+    const created = await prisma.notification.create({
+      data: {
+        playerId: input.playerId,
+        type: input.type,
+        title: input.title,
+        message: input.message,
+        payload: input.payload
+          ? (input.payload as unknown as Prisma.InputJsonValue)
+          : Prisma.JsonNull,
+        isRead: false
+      }
+    });
+
+    return {
+      id: created.id,
+      type: created.type,
+      title: created.title,
+      message: created.message,
+      payload: (created.payload as NotificationPayload | null) ?? null,
+      isRead: created.isRead,
+      readAt: created.readAt ? created.readAt.toISOString() : null,
+      createdAt: created.createdAt.toISOString()
+    };
   }
 
   /**

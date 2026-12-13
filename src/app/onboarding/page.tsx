@@ -48,7 +48,11 @@ import {
   type SkinToneValue,
   type TopKeyValue
 } from '@/config/character-options';
-import { CharacterStudioFBX, type FBXStudioAnim } from '@/components/onboarding/CharacterStudioFBX';
+import {
+  CharacterStudioFBX,
+  preloadCharacterBundle,
+  type FBXStudioAnim
+} from '@/components/onboarding/CharacterStudioFBX';
 import {
   AccessoryVisual,
   BottomVisual,
@@ -161,6 +165,7 @@ export default function OnboardingPage() {
   const [studioMounted, setStudioMounted] = useState(false);
 
   useEffect(() => {
+    preloadCharacterBundle();
     setStudioMounted(true);
   }, []);
 

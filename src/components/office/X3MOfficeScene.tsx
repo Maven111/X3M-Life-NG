@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Canvas, type ThreeEvent, useFrame, useThree } from '@react-three/fiber';
-import { ContactShadows, Environment, Lightformer, OrbitControls } from '@react-three/drei';
+import { ContactShadows, Environment, Html, Lightformer, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import {
   Briefcase,
@@ -19,7 +19,7 @@ import {
 import { Badge, BrandLogo } from '@/components/ui';
 import { LogoutButton } from '@/components/auth/LogoutButton';
 import { NotificationCenter } from '@/components/notifications/NotificationCenter';
-import type { NotificationItemDTO } from '@/services/notification.service';
+import type { NotificationItemDTO, QueryLetterPayload } from '@/services/notification.service';
 import {
   createEthosWallTexture,
   createOakFloorTexture,
@@ -33,11 +33,63 @@ import {
   PendantLight,
   PlanterDivider,
   PottedPlant,
+  SnookerTable,
+  WaterDispenser,
   WorkstationDesk
 } from './OfficeFurniture';
 import { OfficePlayerCharacter, type MoveCommand, type OfficeCharacterAppearance } from './OfficePlayerCharacter';
-import { AgencyDailyEncounters } from './AgencyDailyEncounters';
-import { findOfficePath } from './officeNavigation';
+import {
+  AgencyDailyEncounters,
+  BREAKFAST_EVENT,
+  BU_ALIGNMENT_EVENT,
+  BU_BRAINSTORM_EVENT,
+  CD_PASSING_EVENT,
+  CEO_WALKBY_EVENT,
+  CHOWDECK_ARRIVED_EVENT,
+  FloatingCharacterEventCard,
+  GET_BACK_TO_WORK_EVENT,
+  LEAD_ALIGNMENT_CHAT_EVENT,
+  LUNCH_TIME_EVENT,
+  TGIT_EVENT,
+  WELCOME_RECEPTION_EVENT,
+  WORK_REVIEW_LEAD_EVENT,
+  isCharacterAnchoredEvent,
+  type AgencyEncounter
+} from './AgencyDailyEncounters';
+import {
+  ChowdeckDeliveryScene3D,
+  CreativeDirectorWalkbyNPC,
+  DeskMealPlate3D,
+  SteveBabaekoWalkbyNPC
+} from './OfficePropsAndEvents3D';
+import {
+  classifyClickedZone,
+  findOfficePath,
+  getAssignedDeskInfo,
+  type OfficeZoneKey
+} from './officeNavigation';
+import { VirtualJoystick } from './VirtualJoystick';
+import {
+  AreaActionDock,
+  FloatingObjectDock,
+  FloatingSeatDock,
+  type DockActionItem,
+  type DockContextKey,
+  type InteractiveObjectKey
+} from './AreaActionDock';
+import {
+  BU_COLLEAGUES,
+  OfficeNPCs,
+  deriveLeadRoleTitle,
+  getBUAlignmentHuddleConversation,
+  getLeadAlignmentConversation,
+  getLeadReviewConversation,
+  pickRandomBrainstormConversation,
+  pickRandomConversation,
+  pickRandomPassingGreeting,
+  type ColleagueNPCConfig,
+  type DialogueTurn
+} from './OfficeNPCs';
 
 type CameraPresetKey = 'overview' | 'entrance' | 'reception' | 'bu1' | 'bu2' | 'bu3' | 'bu4';
 
@@ -177,7 +229,6 @@ function CameraController({
       if (camera.position.y < 5.2) {
         camera.position.y = THREE.MathUtils.lerp(camera.position.y, 5.2, Math.min(1, dt * 4));
       }
-      controlsRef.current.update();
       return;
     }
 
@@ -198,18 +249,48 @@ function CameraController({
 }
 
 /**
+ * Subtle glowing indicator on the player's assigned BU workstation desk.
+ */
+function AssignedDeskIndicator3D({
+  deskPos,
+  seatPos
+}: {
+  deskPos: [number, number, number];
+  seatPos: [number, number, number];
+}) {
+  const ringRef = useRef<THREE.Mesh>(null);
+  useFrame(({ clock }) => {
+    if (!ringRef.current) return;
+    const s = 1 + Math.sin(clock.getElapsedTime() * 3.0) * 0.06;
+    ringRef.current.scale.set(s, s, 1);
+  });
+
+  return (
+    <group>
+      {/* Subtle amber halo under the player's assigned chair */}
+      <mesh ref={ringRef} position={[seatPos[0], seatPos[1] + 0.025, seatPos[2]]} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[0.42, 0.5, 28]} />
+        <meshBasicMaterial color="#F59E0B" transparent opacity={0.55} side={THREE.DoubleSide} />
+      </mesh>
+      {/* Crisp amber desk-edge nameplate accent */}
+      <mesh position={[deskPos[0], deskPos[1] + 0.785, deskPos[2] + 0.34]}>
+        <boxGeometry args={[0.36, 0.025, 0.06]} />
+        <meshStandardMaterial color="#F59E0B" emissive="#F59E0B" emissiveIntensity={0.75} roughness={0.3} />
+      </mesh>
+    </group>
+  );
+}
+
+/**
  * Subtle 3D destination ring + inner pulse for click/tap-to-move feedback.
  */
 function DestinationMarker3D({
-  marker,
-  invalidRipple
+  marker
 }: {
   marker: { pos: THREE.Vector3; active: boolean } | null;
-  invalidRipple: { pos: THREE.Vector3; expiresAt: number } | null;
 }) {
   const outerRingRef = useRef<THREE.Mesh>(null);
   const innerDotRef = useRef<THREE.Mesh>(null);
-  const invalidRingRef = useRef<THREE.Mesh>(null);
 
   useFrame(({ clock }) => {
     const t = clock.getElapsedTime();
@@ -222,35 +303,20 @@ function DestinationMarker3D({
       const dotPulse = 0.85 + Math.cos(t * 5.2) * 0.2;
       innerDotRef.current.scale.set(dotPulse, dotPulse, 1);
     }
-    if (invalidRingRef.current && invalidRipple) {
-      const remaining = Math.max(0, (invalidRipple.expiresAt - performance.now()) / 850);
-      const s = 1 + (1 - remaining) * 0.65;
-      invalidRingRef.current.scale.set(s, s, 1);
-    }
   });
 
+  if (!marker?.active) return null;
+
   return (
-    <group>
-      {marker?.active && (
-        <group position={[marker.pos.x, marker.pos.y + 0.032, marker.pos.z]}>
-          <mesh ref={outerRingRef} rotation={[-Math.PI / 2, 0, 0]}>
-            <ringGeometry args={[0.26, 0.35, 28]} />
-            <meshBasicMaterial color="#F59E0B" transparent opacity={0.9} side={THREE.DoubleSide} />
-          </mesh>
-          <mesh ref={innerDotRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.004, 0]}>
-            <circleGeometry args={[0.11, 20]} />
-            <meshBasicMaterial color="#E11D48" transparent opacity={0.92} side={THREE.DoubleSide} />
-          </mesh>
-        </group>
-      )}
-      {invalidRipple && (
-        <group position={[invalidRipple.pos.x, invalidRipple.pos.y + 0.04, invalidRipple.pos.z]}>
-          <mesh ref={invalidRingRef} rotation={[-Math.PI / 2, 0, 0]}>
-            <ringGeometry args={[0.2, 0.29, 24]} />
-            <meshBasicMaterial color="#EF4444" transparent opacity={0.85} side={THREE.DoubleSide} />
-          </mesh>
-        </group>
-      )}
+    <group position={[marker.pos.x, marker.pos.y + 0.032, marker.pos.z]}>
+      <mesh ref={outerRingRef} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[0.26, 0.35, 28]} />
+        <meshBasicMaterial color="#F59E0B" transparent opacity={0.9} side={THREE.DoubleSide} />
+      </mesh>
+      <mesh ref={innerDotRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.004, 0]}>
+        <circleGeometry args={[0.11, 20]} />
+        <meshBasicMaterial color="#E11D48" transparent opacity={0.92} side={THREE.DoubleSide} />
+      </mesh>
     </group>
   );
 }
@@ -407,7 +473,7 @@ function ParkedCar({
  * on top, continuous bold crimson horizontal stripe wrapping the corner, white storefront trim,
  * interlocking paved courtyard, open wrought-iron gate, bollards, foliage, & parked cars.
  */
-function ExteriorEnvironment({ onFloorPointerUp }: { onFloorPointerUp?: (e: ThreeEvent<PointerEvent>) => void }) {
+function ExteriorEnvironment() {
   const [buildingLogoTex, setBuildingLogoTex] = useState<THREE.Texture | null>(null);
 
   useEffect(() => {
@@ -452,13 +518,13 @@ function ExteriorEnvironment({ onFloorPointerUp }: { onFloorPointerUp?: (e: Thre
       </mesh>
 
       {/* Exterior Interlocking Stone Forecourt outside Front Facade (x: -18.8 .. -12.1) */}
-      <mesh position={[-15.45, -0.015, 0]} receiveShadow onPointerUp={onFloorPointerUp}>
+      <mesh position={[-15.45, -0.015, 0]} receiveShadow>
         <boxGeometry args={[6.7, 0.04, 18.6]} />
         <meshStandardMaterial color="#CFC4B0" roughness={0.86} />
       </mesh>
 
       {/* Subtle Courtyard Paver Band leading from Gate straight to Glass Doors */}
-      <mesh position={[-15.45, 0.008, 5.4]} receiveShadow onPointerUp={onFloorPointerUp}>
+      <mesh position={[-15.45, 0.008, 5.4]} receiveShadow>
         <boxGeometry args={[6.7, 0.01, 2.8]} />
         <meshStandardMaterial color="#E0D8C8" roughness={0.82} />
       </mesh>
@@ -730,7 +796,7 @@ function ExteriorEnvironment({ onFloorPointerUp }: { onFloorPointerUp?: (e: Thre
           <boxGeometry args={[2.8, 0.04, 3.2]} />
           <meshStandardMaterial color="#9CA3AF" roughness={0.86} />
         </mesh>
-        <mesh position={[0, 0.035, 0]} receiveShadow onPointerUp={onFloorPointerUp}>
+        <mesh position={[0, 0.035, 0]} receiveShadow>
           <boxGeometry args={[2.4, 0.03, 3.2]} />
           <meshStandardMaterial color="#D6CEC0" roughness={0.84} />
         </mesh>
@@ -826,7 +892,13 @@ function ExteriorEnvironment({ onFloorPointerUp }: { onFloorPointerUp?: (e: Thre
  * Reception Area: Sliding/opening double glass entrance portal, fluted-oak & white-marble
  * reception desk with ONLY the official "X" emblem in front, full X3M wall signage behind, and visitor lounge.
  */
-function ReceptionArea({ doorOpenRef }: { doorOpenRef: React.MutableRefObject<number> }) {
+function ReceptionArea({
+  doorOpenRef,
+  onSelectObject
+}: {
+  doorOpenRef: React.MutableRefObject<number>;
+  onSelectObject?: (obj: InteractiveObjectKey, pos: [number, number, number]) => void;
+}) {
   const [logoTex, setLogoTex] = useState<THREE.Texture | null>(null);
   const [xMarkTex, setXMarkTex] = useState<THREE.Texture | null>(null);
   const leftDoorRef = useRef<THREE.Group>(null);
@@ -1065,7 +1137,15 @@ function ReceptionArea({ doorOpenRef }: { doorOpenRef: React.MutableRefObject<nu
           <boxGeometry args={[4.8, 0.02, 2.9]} />
           <meshStandardMaterial color="#EFECE6" roughness={0.95} />
         </mesh>
-        <group position={[0, 0, 0.85]} rotation={[0, Math.PI, 0]}>
+        <group
+          position={[0, 0, 0.85]}
+          rotation={[0, Math.PI, 0]}
+          onClick={(e) => {
+            if (e.delta > 10) return;
+            e.stopPropagation();
+            onSelectObject?.('reception_chair', [-6.8, 1.38, 7.3]);
+          }}
+        >
           <mesh position={[0, 0.26, 0]} castShadow receiveShadow>
             <boxGeometry args={[2.35, 0.2, 0.86]} />
             <meshStandardMaterial color="#B4532A" roughness={0.82} />
@@ -1139,7 +1219,13 @@ function ReceptionArea({ doorOpenRef }: { doorOpenRef: React.MutableRefObject<nu
  * Connected Business Units (BU1, BU2, BU3) + Central Coffee & Brainstorm Hub.
  * Clean BU1/BU2/BU3 signposts (no subtitles), Road to Cannes award poster, & WE SPEAK AFRICA ethos wall.
  */
-function BusinessUnitsAndHub({ onFloorPointerUp }: { onFloorPointerUp?: (e: ThreeEvent<PointerEvent>) => void }) {
+function BusinessUnitsAndHub({
+  onSelectObject,
+  snookerShotNonce = 0
+}: {
+  onSelectObject?: (obj: InteractiveObjectKey, pos: [number, number, number]) => void;
+  snookerShotNonce?: number;
+}) {
   const ethosTex = useMemo(() => createEthosWallTexture(), []);
   const oakFloorTex = useMemo(() => createOakFloorTexture(), []);
   const bu1DisplayTex = useMemo(
@@ -1308,7 +1394,7 @@ function BusinessUnitsAndHub({ onFloorPointerUp }: { onFloorPointerUp?: (e: Thre
         </mesh>
 
         {/* Warm Oak Floor atop Plinth (y = 0.485) */}
-        <mesh position={[0, 0.485, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow onPointerUp={onFloorPointerUp}>
+        <mesh position={[0, 0.485, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
           <planeGeometry args={[7.0, 6.2]} />
           <meshStandardMaterial map={oakFloorTex ?? undefined} roughness={0.62} metalness={0.04} />
         </mesh>
@@ -1378,40 +1464,26 @@ function BusinessUnitsAndHub({ onFloorPointerUp }: { onFloorPointerUp?: (e: Thre
         <PottedPlant position={[2.6, 0.48, 2.4]} scale={0.95} variant="snake" />
       </group>
 
-      {/* CENTRAL CREATIVE HUB / COFFEE & BRAINSTORM ISLAND */}
-      <group position={[-0.6, 0, -4.4]}>
-        <mesh position={[0, 0.5, 0]} castShadow receiveShadow>
-          <boxGeometry args={[1.6, 1.0, 2.8]} />
-          <meshStandardMaterial color="#5E402A" roughness={0.62} />
-        </mesh>
-        <mesh position={[0, 1.03, 0]} castShadow receiveShadow>
-          <boxGeometry args={[1.76, 0.07, 2.96]} />
-          <meshStandardMaterial color="#F5F2EC" roughness={0.25} />
-        </mesh>
-        <mesh position={[0, 1.24, -0.85]}>
-          <boxGeometry args={[0.42, 0.36, 0.36]} />
-          <meshStandardMaterial color="#1F242D" metalness={0.75} roughness={0.28} />
-        </mesh>
-        <mesh position={[0, 1.28, -0.66]}>
-          <boxGeometry args={[0.32, 0.14, 0.03]} />
-          <meshStandardMaterial color="#E11D48" metalness={0.5} roughness={0.35} />
-        </mesh>
-        {[-0.85, 0, 0.85].map((sz, i) => (
-          <group key={i} position={[1.1, 0, sz]}>
-            <mesh position={[0, 0.7, 0]} castShadow>
-              <cylinderGeometry args={[0.19, 0.17, 0.07, 14]} />
-              <meshStandardMaterial color="#C86336" roughness={0.8} />
-            </mesh>
-            <mesh position={[0, 0.35, 0]}>
-              <cylinderGeometry args={[0.025, 0.025, 0.68, 8]} />
-              <meshStandardMaterial color="#1B1F27" metalness={0.75} roughness={0.35} />
-            </mesh>
-            <mesh position={[0, 0.02, 0]}>
-              <cylinderGeometry args={[0.18, 0.18, 0.03, 12]} />
-              <meshStandardMaterial color="#1B1F27" metalness={0.75} roughness={0.35} />
-            </mesh>
-          </group>
-        ))}
+      {/* SNOOKER TABLE BETWEEN BU1 & BU2 */}
+      <group
+        onClick={(e) => {
+          if (e.delta > 10) return;
+          e.stopPropagation();
+          onSelectObject?.('snooker', [-0.6, 1.68, -4.4]);
+        }}
+      >
+        <SnookerTable position={[-0.6, 0, -4.4]} shotNonce={snookerShotNonce} />
+      </group>
+
+      {/* WATER DISPENSER NEAR BU3 AT THE EDGE OF THE RECEPTION/CIRCULATION FLOOR */}
+      <group
+        onClick={(e) => {
+          if (e.delta > 10) return;
+          e.stopPropagation();
+          onSelectObject?.('dispenser', [1.28, 1.98, 4.9]);
+        }}
+      >
+        <WaterDispenser position={[1.28, 0, 4.9]} rotation={[0, -Math.PI / 2, 0]} />
       </group>
 
       {/* Central Back-Wall X3M Ethos Graphic: "WE SPEAK AFRICA" */}
@@ -1437,7 +1509,7 @@ function BusinessUnitsAndHub({ onFloorPointerUp }: { onFloorPointerUp?: (e: Thre
 /**
  * Architectural Shell with ZERO corner overlap / z-fighting (eliminates BU1 upper-left flicker).
  */
-function OfficeArchitecture({ onFloorPointerUp }: { onFloorPointerUp?: (e: ThreeEvent<PointerEvent>) => void }) {
+function OfficeArchitecture() {
   const oakTex = useMemo(() => createOakFloorTexture(), []);
   const terrazzoTex = useMemo(() => createTerrazzoTexture(), []);
 
@@ -1458,17 +1530,17 @@ function OfficeArchitecture({ onFloorPointerUp }: { onFloorPointerUp?: (e: Three
       </mesh>
 
       {/* Main Warm Oak Studio Floor */}
-      <mesh position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow onPointerUp={onFloorPointerUp}>
+      <mesh position={[0, 0, 0]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <planeGeometry args={[24, 18]} />
         <meshStandardMaterial map={oakTex ?? undefined} roughness={0.62} metalness={0.04} />
       </mesh>
 
       {/* Honed Terrazzo Reception & Circulation Runner */}
-      <mesh position={[-6.8, 0.012, 4.6]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow onPointerUp={onFloorPointerUp}>
+      <mesh position={[-6.8, 0.012, 4.6]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <planeGeometry args={[10.2, 8.6]} />
         <meshStandardMaterial map={terrazzoTex ?? undefined} roughness={0.42} metalness={0.06} />
       </mesh>
-      <mesh position={[-0.6, 0.012, 0.2]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow onPointerUp={onFloorPointerUp}>
+      <mesh position={[-0.6, 0.012, 0.2]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
         <planeGeometry args={[3.2, 17.4]} />
         <meshStandardMaterial map={terrazzoTex ?? undefined} roughness={0.42} metalness={0.06} />
       </mesh>
@@ -1623,29 +1695,118 @@ export function X3MOfficeScene({
   const [cameraMoveNonce, setCameraMoveNonce] = useState(0);
   const [mobileAreaMenuOpen, setMobileAreaMenuOpen] = useState(false);
   const [careerDrawerOpen, setCareerDrawerOpen] = useState(false);
-  const [encountersReady, setEncountersReady] = useState(!initialArrive);
-  const [encounterTrigger, setEncounterTrigger] = useState(0);
+  const [activeEvent, setActiveEvent] = useState<AgencyEncounter | null>(null);
+  const [charPopupPos, setCharPopupPos] = useState<[number, number, number]>([0, 2.05, 0]);
+  const [cdWalkingActive, setCdWalkingActive] = useState(false);
+  const [ceoWalkingActive, setCeoWalkingActive] = useState(false);
+  const [ceoAnchorPos, setCeoAnchorPos] = useState<[number, number, number]>([0, 0, 0]);
+  const [tgitGatheringActive, setTgitGatheringActive] = useState(false);
+  const [buAlignmentUnit, setBuAlignmentUnit] = useState<'BU1' | 'BU2' | 'BU3' | 'BU4' | null>(null);
+  const [nearAssignedSeat, setNearAssignedSeat] = useState(!initialArrive);
+  const [seatDockAutoHidden, setSeatDockAutoHidden] = useState(false);
+  const [incomingNotification, setIncomingNotification] = useState<NotificationItemDTO | null>(null);
+  const [mealOnDesk, setMealOnDesk] = useState<'breakfast' | 'lunch_home' | 'lunch_chowdeck' | null>(null);
+  const [chowdeckArrived, setChowdeckArrived] = useState(false);
+  const [isFirstBUArrival, setIsFirstBUArrival] = useState(false);
+  const [snookerShotNonce, setSnookerShotNonce] = useState(0);
   const [liveClockLabel, setLiveClockLabel] = useState<string>(`Day ${hiredGameDay} · 09:00 AM`);
   const [liveWalletBalance, setLiveWalletBalance] = useState<number | undefined>(walletBalance);
   const [moveCommand, setMoveCommand] = useState<MoveCommand | null>(null);
   const [destMarker, setDestMarker] = useState<{ pos: THREE.Vector3; active: boolean } | null>(null);
-  const [invalidRipple, setInvalidRipple] = useState<{ pos: THREE.Vector3; expiresAt: number } | null>(null);
-  const [navToast, setNavToast] = useState<string | null>(null);
+  const [seatedState, setSeatedState] = useState<{
+    mode: 'sitting' | 'typing';
+    seatPos: [number, number, number];
+    seatRotY: number;
+    standPos: [number, number, number];
+  } | null>(null);
+  const [dockContext, setDockContext] = useState<DockContextKey | null>(null);
+  const [dockReaction, setDockReaction] = useState<string | null>(null);
+  const [activeObjectPopup, setActiveObjectPopup] = useState<{
+    key: InteractiveObjectKey;
+    pos: [number, number, number];
+  } | null>(null);
+  const [activeProp, setActiveProp] = useState<
+    'water' | 'coffee' | 'snooker' | 'phone' | 'eating' | 'chowdeck_bag' | null
+  >(null);
+  const [colleagueSpeech, setColleagueSpeech] = useState<{
+    npc: ColleagueNPCConfig;
+    turns: DialogueTurn[];
+    step: 0 | 1;
+    showReturnToSeat?: boolean;
+    isBuAlignmentHuddle?: boolean;
+  } | null>(null);
+  const [passingGreeting, setPassingGreeting] = useState<{
+    npcId: string;
+    playerLine: string;
+    npcLine: string;
+  } | null>(null);
+  const [showMoveTip, setShowMoveTip] = useState(false);
+  const [moveTipText, setMoveTipText] = useState(
+    'Tap any floor spot, desk, or area to walk there — or steer with the joystick & arrow keys.'
+  );
   const [followPlayer, setFollowPlayer] = useState(false);
 
+  const assignedDesk = useMemo(() => getAssignedDeskInfo(unitCode), [unitCode]);
   const controlsRef = useRef<any>(null);
   const doorOpenRef = useRef(0);
   const enteredBuildingRef = useRef(false);
   const shouldWalkInRef = useRef(initialArrive);
   const mobileAreaMenuRef = useRef<HTMLDivElement>(null);
   const playerPosRef = useRef(new THREE.Vector3(3.0, 0, -4.6));
-  const pointerDownRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const joystickRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const moveSeqRef = useRef(0);
-  const invalidTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingZoneRef = useRef<OfficeZoneKey | null>(null);
+  const pendingActionRef = useRef<string | null>(null);
+  const firstBUArrivalDoneRef = useRef(false);
+  const colleagueSpeechRef = useRef(false);
+  const npcProximityCooldownRef = useRef<Record<string, number>>({});
+  const moveTipShownRef = useRef(false);
+  const moveTipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dockReactionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const actionPropTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const passingGreetingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cdWalkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ceoWalkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tgitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const buAlignmentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seatDockHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const chowdeckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const nearAssignedSeatRef = useRef(!initialArrive);
+  const gameClockRef = useRef<{ dayKey: string; dayName: string; hour: number; minute: number }>({
+    dayKey: `Day ${hiredGameDay}`,
+    dayName: 'Wednesday',
+    hour: 9,
+    minute: 0
+  });
+  const dwellSinceRef = useRef<number>(Date.now());
+  const firedEventsRef = useRef<Set<string>>(new Set());
+  const eventCooldownUntilRef = useRef<Record<string, number>>({});
+  const nextRandomEventAtRef = useRef<number>(Date.now() + 60000);
+  const activeEventRef = useRef<AgencyEncounter | null>(null);
+  const dockContextRef = useRef<DockContextKey | null>(null);
+
+  useEffect(() => {
+    activeEventRef.current = activeEvent;
+  }, [activeEvent]);
+
+  useEffect(() => {
+    dockContextRef.current = dockContext;
+  }, [dockContext]);
 
   useEffect(() => {
     return () => {
-      if (invalidTimerRef.current) clearTimeout(invalidTimerRef.current);
+      if (moveTipTimerRef.current) clearTimeout(moveTipTimerRef.current);
+      if (dockReactionTimerRef.current) clearTimeout(dockReactionTimerRef.current);
+      if (actionPropTimerRef.current) clearTimeout(actionPropTimerRef.current);
+      if (passingGreetingTimerRef.current) clearTimeout(passingGreetingTimerRef.current);
+      if (cdWalkTimerRef.current) clearTimeout(cdWalkTimerRef.current);
+      if (ceoWalkTimerRef.current) clearTimeout(ceoWalkTimerRef.current);
+      if (tgitTimerRef.current) clearTimeout(tgitTimerRef.current);
+      if (buAlignmentTimerRef.current) clearTimeout(buAlignmentTimerRef.current);
+      if (seatDockHideTimerRef.current) clearTimeout(seatDockHideTimerRef.current);
+      if (mealTimerRef.current) clearTimeout(mealTimerRef.current);
+      if (chowdeckTimerRef.current) clearTimeout(chowdeckTimerRef.current);
     };
   }, []);
 
@@ -1669,20 +1830,121 @@ export function X3MOfficeScene({
   }, [shouldWalkIn]);
 
   useEffect(() => {
+    colleagueSpeechRef.current = Boolean(colleagueSpeech);
+  }, [colleagueSpeech]);
+
+  useEffect(() => {
     setMounted(true);
   }, []);
 
-  // Sync authoritative server clock + wallet gently on mount when connected player record exists
+  const pushAgencyNotification = useCallback(
+    (input: {
+      type: 'SYSTEM' | 'HR_NOTICE';
+      title: string;
+      message: string;
+      payload?: QueryLetterPayload | null;
+    }) => {
+      const fallbackDto: NotificationItemDTO = {
+        id: `fallback-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: input.type,
+        title: input.title,
+        message: input.message,
+        payload: input.payload ?? null,
+        isRead: false,
+        readAt: null,
+        createdAt: new Date().toISOString()
+      };
+
+      if (!hasEmployeeRecord) {
+        setIncomingNotification(fallbackDto);
+        return;
+      }
+
+      fetch('/api/notifications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input)
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          setIncomingNotification(data?.notification ?? fallbackDto);
+        })
+        .catch(() => {
+          setIncomingNotification(fallbackDto);
+        });
+    },
+    [hasEmployeeRecord]
+  );
+
+  const applyWalletEvent = useCallback(
+    (
+      eventType:
+        | 'bu_brainstorm'
+        | 'bu_alignment_attend'
+        | 'bu_alignment_miss'
+        | 'tgit_attend'
+        | 'tgit_miss',
+      delta: number
+    ) => {
+      setLiveWalletBalance((prev) => Math.max(0, (prev ?? 50000) + delta));
+      if (!hasEmployeeRecord) return;
+      fetch('/api/wallet/reward', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventType,
+          idempotencyKey: `${eventType}_${hiredGameDay}_${Date.now()}`
+        })
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (typeof data?.balance === 'number') {
+            setLiveWalletBalance(data.balance);
+          }
+        })
+        .catch(() => { });
+    },
+    [hasEmployeeRecord, hiredGameDay]
+  );
+
+  // Sync authoritative server clock + wallet gently on mount and periodically for stipulated & random timing
   useEffect(() => {
     if (!hasEmployeeRecord) return;
     let active = true;
-    fetch('/api/clock/sync')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!active || !data?.clock) return;
-        setLiveClockLabel(`${data.clock.formattedDate} · ${data.clock.formattedTime}`);
-      })
-      .catch(() => {});
+
+    const parseClockDetails = (formattedDate?: string, formattedTime?: string) => {
+      if (formattedDate) {
+        gameClockRef.current.dayKey = formattedDate;
+      }
+      const dayMatch = formattedDate?.match(/\((Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\)/i);
+      const timeMatch = formattedTime?.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+      if (dayMatch) {
+        gameClockRef.current.dayName = dayMatch[1];
+      }
+      if (timeMatch) {
+        let h = parseInt(timeMatch[1], 10);
+        const min = parseInt(timeMatch[2], 10);
+        const meridiem = timeMatch[3].toUpperCase();
+        if (meridiem === 'PM' && h < 12) h += 12;
+        if (meridiem === 'AM' && h === 12) h = 0;
+        gameClockRef.current.hour = h;
+        gameClockRef.current.minute = min;
+      }
+    };
+
+    const syncClock = () => {
+      fetch('/api/clock/sync')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!active || !data?.clock) return;
+          setLiveClockLabel(`${data.clock.formattedDate} · ${data.clock.formattedTime}`);
+          parseClockDetails(data.clock.formattedDate, data.clock.formattedTime);
+        })
+        .catch(() => { });
+    };
+
+    syncClock();
+    const clockInterval = setInterval(syncClock, 20000);
 
     fetch('/api/wallet')
       .then((r) => (r.ok ? r.json() : null))
@@ -1690,27 +1952,308 @@ export function X3MOfficeScene({
         if (!active || typeof data?.wallet?.balance !== 'number') return;
         setLiveWalletBalance(data.wallet.balance);
       })
-      .catch(() => {});
+      .catch(() => { });
 
     return () => {
       active = false;
+      clearInterval(clockInterval);
     };
   }, [hasEmployeeRecord]);
 
-  // Choreography during arrival walk-in: Compound Gate -> Reception -> Overview / BU
-  const handleWalkProgress = useCallback((pos: THREE.Vector3, doorOpen: number, isWalking: boolean) => {
-    doorOpenRef.current = doorOpen;
-    if (isWalking && shouldWalkInRef.current && !enteredBuildingRef.current && pos.x > -10.8) {
-      enteredBuildingRef.current = true;
-      setPreset('overview');
+  // Helper to show an event anchored cleanly above the player's head without blocking character view
+  const presentEvent = useCallback((evt: AgencyEncounter) => {
+    if (isCharacterAnchoredEvent(evt.id)) {
+      setCharPopupPos([
+        playerPosRef.current.x,
+        playerPosRef.current.y + 2.35,
+        playerPosRef.current.z
+      ]);
     }
+    setActiveEvent(evt);
+  }, []);
+
+  const finishBuAlignmentHuddle = useCallback(() => {
+    if (buAlignmentTimerRef.current) {
+      clearTimeout(buAlignmentTimerRef.current);
+      buAlignmentTimerRef.current = null;
+    }
+    setBuAlignmentUnit(null);
+    setColleagueSpeech(null);
+    presentEvent(GET_BACK_TO_WORK_EVENT);
+  }, [presentEvent]);
+
+  // Stipulated (Per-Day) + Continuous Spread-Out Random Office Event Director
+  useEffect(() => {
+    const scheduler = setInterval(() => {
+      const { dayKey, dayName, hour, minute } = gameClockRef.current;
+
+      // Stipulated 9:45 AM BU Alignment Notification Reminder (every morning)
+      const alignRemKey = `${dayKey}_bu_alignment_reminder`;
+      if (hour === 9 && minute >= 45 && !firedEventsRef.current.has(alignRemKey)) {
+        firedEventsRef.current.add(alignRemKey);
+        pushAgencyNotification({
+          type: 'SYSTEM',
+          title: 'BU Alignment Reminder · 10:00 AM',
+          message: `Heads up! Your ${assignedDesk.unitCode} morning alignment session starts in 15 minutes at 10:00 AM (+₦5,000 attend / -₦5,000 miss).`
+        });
+      }
+
+      // Stipulated Thursday 4:15 PM TGIT Notification Reminder (every Thursday)
+      const tgitRemKey = `${dayKey}_tgit_reminder`;
+      if (
+        dayName.toLowerCase() === 'thursday' &&
+        hour === 16 &&
+        minute >= 15 &&
+        !firedEventsRef.current.has(tgitRemKey)
+      ) {
+        firedEventsRef.current.add(tgitRemKey);
+        pushAgencyNotification({
+          type: 'SYSTEM',
+          title: 'TGIT Reminder · 4:30 PM',
+          message:
+            "Thank God It's Thursday! Everyone gathers at the center of the office at 4:30 PM — don't miss it!"
+        });
+      }
+
+      if (
+        shouldWalkInRef.current ||
+        activeEventRef.current ||
+        colleagueSpeechRef.current ||
+        dockContextRef.current
+      ) {
+        return;
+      }
+
+      const now = Date.now();
+
+      // Stipulated 10:00 AM BU Morning Alignment (every morning)
+      const alignKey = `${dayKey}_bu_alignment`;
+      if (hour === 10 && !firedEventsRef.current.has(alignKey)) {
+        firedEventsRef.current.add(alignKey);
+        presentEvent(BU_ALIGNMENT_EVENT);
+        nextRandomEventAtRef.current = now + 75000 + Math.random() * 40000;
+        return;
+      }
+
+      // Stipulated 1:00 PM - 2:00 PM Lunch Time (every day, floats above character)
+      const lunchKey = `${dayKey}_lunch_time`;
+      if (hour === 13 && !firedEventsRef.current.has(lunchKey)) {
+        firedEventsRef.current.add(lunchKey);
+        presentEvent(LUNCH_TIME_EVENT);
+        nextRandomEventAtRef.current = now + 75000 + Math.random() * 40000;
+        return;
+      }
+
+      // Stipulated Thursday 4:30 PM TGIT (every Thursday)
+      const tgitKey = `${dayKey}_tgit_thursday`;
+      if (
+        dayName.toLowerCase() === 'thursday' &&
+        hour === 16 &&
+        minute >= 30 &&
+        !firedEventsRef.current.has(tgitKey)
+      ) {
+        firedEventsRef.current.add(tgitKey);
+        presentEvent(TGIT_EVENT);
+        nextRandomEventAtRef.current = now + 80000 + Math.random() * 40000;
+        return;
+      }
+
+      // Global spacing window (90–150s minimum quiet stretch between any two random events)
+      if (now < nextRandomEventAtRef.current) return;
+
+      // Layer 1: Continuous Office Loop Eligibility (minimum 20+ minute per-event cooldowns — never one-shot)
+      const isOffCooldown = (id: string) => (eventCooldownUntilRef.current[id] ?? 0) <= now;
+      const dwellSeconds = (now - dwellSinceRef.current) / 1000;
+      const distToDesk = Math.hypot(
+        playerPosRef.current.x - assignedDesk.deskPos[0],
+        playerPosRef.current.z - assignedDesk.deskPos[2]
+      );
+      const isInsideBuilding = playerPosRef.current.x > -11.5;
+
+      const weightedPool: Array<{
+        event: AgencyEncounter;
+        weight: number;
+        minCooldownMin: number;
+        jitterMin: number;
+      }> = [];
+
+      if (dwellSeconds >= 60 && isOffCooldown('lead_alignment_chat')) {
+        weightedPool.push({ event: LEAD_ALIGNMENT_CHAT_EVENT, weight: 22, minCooldownMin: 20, jitterMin: 10 });
+      }
+      if (dwellSeconds >= 60 && isOffCooldown('work_review_lead')) {
+        weightedPool.push({ event: WORK_REVIEW_LEAD_EVENT, weight: 22, minCooldownMin: 20, jitterMin: 10 });
+      }
+      if (isOffCooldown('bu_brainstorm')) {
+        weightedPool.push({ event: BU_BRAINSTORM_EVENT, weight: 18, minCooldownMin: 20, jitterMin: 12 });
+      }
+      if (isInsideBuilding && distToDesk <= 5.5 && isOffCooldown('cd_passing')) {
+        weightedPool.push({ event: CD_PASSING_EVENT, weight: 14, minCooldownMin: 22, jitterMin: 12 });
+      }
+      if (hour < 12 && isOffCooldown('breakfast_choice')) {
+        weightedPool.push({ event: BREAKFAST_EVENT, weight: 14, minCooldownMin: 25, jitterMin: 15 });
+      }
+      // Steve Babaeko (CEO) walk-by is deliberately much rarer (weight 4 + 35–50 min cooldown)
+      if (isOffCooldown('ceo_walkby')) {
+        weightedPool.push({ event: CEO_WALKBY_EVENT, weight: 4, minCooldownMin: 35, jitterMin: 15 });
+      }
+
+      if (weightedPool.length === 0) return;
+
+      // Layer 2: Stochastic Roll (35% chance to fire; 65% chance to keep a natural quiet stretch)
+      if (Math.random() > 0.35) {
+        nextRandomEventAtRef.current = now + 25000 + Math.random() * 25000;
+        return;
+      }
+
+      // Layer 3: Weighted Roulette Selection
+      const totalWeight = weightedPool.reduce((sum, item) => sum + item.weight, 0);
+      let roll = Math.random() * totalWeight;
+      let picked = weightedPool[0];
+      for (const item of weightedPool) {
+        roll -= item.weight;
+        if (roll <= 0) {
+          picked = item;
+          break;
+        }
+      }
+
+      const chosen = picked.event;
+      const perEventCooldownMs =
+        (picked.minCooldownMin + Math.random() * picked.jitterMin) * 60 * 1000;
+      eventCooldownUntilRef.current[chosen.id] = now + perEventCooldownMs;
+      nextRandomEventAtRef.current = now + 90000 + Math.random() * 60000;
+
+      if (chosen.id === 'cd_passing') {
+        setCdWalkingActive(true);
+        if (cdWalkTimerRef.current) clearTimeout(cdWalkTimerRef.current);
+        cdWalkTimerRef.current = setTimeout(() => setCdWalkingActive(false), 9500);
+      } else if (chosen.id === 'ceo_walkby') {
+        setCeoAnchorPos([
+          playerPosRef.current.x,
+          playerPosRef.current.y,
+          playerPosRef.current.z
+        ]);
+        setCeoWalkingActive(true);
+        if (ceoWalkTimerRef.current) clearTimeout(ceoWalkTimerRef.current);
+        ceoWalkTimerRef.current = setTimeout(() => setCeoWalkingActive(false), 9500);
+      }
+
+      presentEvent(chosen);
+    }, 6000);
+
+    return () => clearInterval(scheduler);
+  }, [assignedDesk.deskPos, assignedDesk.unitCode, presentEvent, pushAgencyNotification]);
+
+  // Choreography during arrival walk-in + live seat proximity + 20-min spaced dynamic NPC passing exchanges
+  const handleWalkProgress = useCallback(
+    (pos: THREE.Vector3, doorOpen: number, isWalking: boolean) => {
+      doorOpenRef.current = doorOpen;
+      if (isWalking) {
+        dwellSinceRef.current = Date.now();
+      }
+
+      // Live close-radius check for statutory floating seat icons ("Sit down", "Get to work", "Gist")
+      const isNearSeat =
+        !shouldWalkInRef.current &&
+        Math.hypot(pos.x - assignedDesk.deskPos[0], pos.z - assignedDesk.deskPos[2]) <= 2.35;
+      if (isNearSeat !== nearAssignedSeatRef.current) {
+        nearAssignedSeatRef.current = isNearSeat;
+        setNearAssignedSeat(isNearSeat);
+        if (!isNearSeat) {
+          setSeatDockAutoHidden(false);
+          if (seatDockHideTimerRef.current) clearTimeout(seatDockHideTimerRef.current);
+        }
+      }
+
+      if (isWalking && shouldWalkInRef.current && !enteredBuildingRef.current && pos.x > -10.8) {
+        enteredBuildingRef.current = true;
+        setPreset('overview');
+        if (!firedEventsRef.current.has('welcome_reception')) {
+          firedEventsRef.current.add('welcome_reception');
+          setActiveEvent(WELCOME_RECEPTION_EVENT);
+        }
+      }
+
+      // While walking past an NPC, only greet/chat once every 20 minutes per NPC with dynamic lines
+      if (!shouldWalkInRef.current && !colleagueSpeechRef.current && isWalking) {
+        const now = Date.now();
+        const TWENTY_MIN_MS = 20 * 60 * 1000;
+        const allColleagues = Object.values(BU_COLLEAGUES);
+        for (const npc of allColleagues) {
+          const dist = Math.hypot(pos.x - npc.position[0], pos.z - npc.position[2]);
+          const lastGreeted = npcProximityCooldownRef.current[npc.id] ?? 0;
+          if (dist <= 2.0 && now - lastGreeted >= TWENTY_MIN_MS) {
+            npcProximityCooldownRef.current[npc.id] = now;
+            const greeting = pickRandomPassingGreeting(npc.id);
+            setPassingGreeting({ npcId: npc.id, ...greeting });
+            if (passingGreetingTimerRef.current) clearTimeout(passingGreetingTimerRef.current);
+            passingGreetingTimerRef.current = setTimeout(() => {
+              setPassingGreeting(null);
+            }, 3000);
+            break;
+          }
+        }
+      }
+    },
+    [assignedDesk.deskPos]
+  );
+
+  const handleFirstMove = useCallback(() => {
+    if (moveTipShownRef.current) return;
+    moveTipShownRef.current = true;
+    setMoveTipText(
+      'Tap any floor spot, desk, or area to walk there — or steer with the joystick & arrow keys.'
+    );
+    setShowMoveTip(true);
+    if (moveTipTimerRef.current) clearTimeout(moveTipTimerRef.current);
+    moveTipTimerRef.current = setTimeout(() => {
+      setShowMoveTip(false);
+    }, 5000);
+  }, []);
+
+  // Occasionally and randomly show a brief top-screen navigation & object-interaction tip
+  useEffect(() => {
+    const TIPS = [
+      'Tip: Tap any area, object, or location to move your character there or perform an action.',
+      'Tip: Click the Water Dispenser, Snooker Table, or Reception Sofa to see quick floating actions.',
+      'Tip: Tap any floor spot — or steer with the joystick & arrow keys — to explore other Business Units.'
+    ];
+    let outerTimer: ReturnType<typeof setTimeout> | null = null;
+    let active = true;
+
+    const scheduleNextTip = () => {
+      const delayMs = 150000 + Math.floor(Math.random() * 120000); // 2.5 – 4.5 mins
+      outerTimer = setTimeout(() => {
+        if (!active) return;
+        if (!shouldWalkInRef.current && !activeEventRef.current) {
+          const picked = TIPS[Math.floor(Math.random() * TIPS.length)];
+          setMoveTipText(picked);
+          setShowMoveTip(true);
+          if (moveTipTimerRef.current) clearTimeout(moveTipTimerRef.current);
+          moveTipTimerRef.current = setTimeout(() => {
+            setShowMoveTip(false);
+          }, 5500);
+        }
+        scheduleNextTip();
+      }, delayMs);
+    };
+
+    scheduleNextTip();
+    return () => {
+      active = false;
+      if (outerTimer) clearTimeout(outerTimer);
+    };
   }, []);
 
   const handleArriveAtBU = useCallback(() => {
     shouldWalkInRef.current = false;
     setShouldWalkIn(false);
-    setEncountersReady(true);
-    setEncounterTrigger((n) => n + 1);
+    nearAssignedSeatRef.current = true;
+    setNearAssignedSeat(true);
+    if (!firstBUArrivalDoneRef.current) {
+      firstBUArrivalDoneRef.current = true;
+      setIsFirstBUArrival(true);
+    }
   }, []);
 
   const selectPreset = useCallback((next: CameraPresetKey) => {
@@ -1720,59 +2263,633 @@ export function X3MOfficeScene({
     setMobileAreaMenuOpen(false);
   }, []);
 
-  const handleFloorPointerUp = useCallback((e: ThreeEvent<PointerEvent>) => {
-    // Ignore drag/orbit gestures
-    const down = pointerDownRef.current;
-    if (down) {
-      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
-      const elapsed = performance.now() - down.time;
-      if (moved > 8 || elapsed > 450) return;
-    }
-
-    // Only accept clicks/taps where the walkable floor is the closest hit (not occluded by furniture/walls/player)
-    if (e.intersections[0]?.object !== e.object) return;
-
-    e.stopPropagation();
-    const res = findOfficePath(playerPosRef.current, e.point);
-    if (!res.valid) {
-      const ripplePos = e.point.clone();
-      setInvalidRipple({ pos: ripplePos, expiresAt: performance.now() + 850 });
-      setNavToast("Can't walk there — area blocked");
-      if (invalidTimerRef.current) clearTimeout(invalidTimerRef.current);
-      invalidTimerRef.current = setTimeout(() => {
-        setInvalidRipple(null);
-        setNavToast(null);
-      }, 1300);
-      return;
-    }
-
-    setInvalidRipple(null);
-    setNavToast(null);
-    moveSeqRef.current += 1;
-    setMoveCommand({
-      id: moveSeqRef.current,
-      path: res.path,
-      destination: res.destination
-    });
-    setDestMarker({ pos: res.destination, active: true });
-    setFollowPlayer(true);
+  const showTimedReaction = useCallback((msg: string, durationMs = 3800) => {
+    setDockReaction(msg);
+    if (dockReactionTimerRef.current) clearTimeout(dockReactionTimerRef.current);
+    dockReactionTimerRef.current = setTimeout(() => {
+      setDockReaction(null);
+    }, durationMs);
   }, []);
+
+  const walkToSpot = useCallback(
+    (dest: [number, number, number], targetRotY: number, pendingAction: string | null) => {
+      const startFrom = seatedState
+        ? new THREE.Vector3(...seatedState.standPos)
+        : playerPosRef.current;
+      const res = findOfficePath(startFrom, new THREE.Vector3(...dest));
+      if (!res.valid) return;
+
+      setSeatedState(null);
+      setActiveProp(null);
+      setColleagueSpeech(null);
+      setActiveObjectPopup(null);
+      setDockContext(null);
+      setDockReaction(null);
+      pendingZoneRef.current = null;
+      pendingActionRef.current = pendingAction;
+      moveSeqRef.current += 1;
+      setMoveCommand({
+        id: moveSeqRef.current,
+        path: res.path,
+        destination: res.destination,
+        targetRotY
+      });
+      setDestMarker({ pos: res.destination, active: true });
+      setFollowPlayer(true);
+    },
+    [seatedState]
+  );
+
+  const handleSelectInteractiveObject = useCallback(
+    (key: InteractiveObjectKey, pos: [number, number, number]) => {
+      setActiveObjectPopup({ key, pos });
+    },
+    []
+  );
+
+  const handleSceneClick = useCallback(
+    (e: ThreeEvent<MouseEvent>) => {
+      // R3F `e.delta` measures pointer movement in pixels between down and up; ignore orbit drags
+      if (e.delta > 10) return;
+
+      e.stopPropagation();
+      const hitPoint = e.point;
+      const startFrom = seatedState
+        ? new THREE.Vector3(...seatedState.standPos)
+        : playerPosRef.current;
+
+      const res = findOfficePath(startFrom, hitPoint);
+      if (!res.valid) return;
+
+      setSeatedState(null);
+      setActiveProp(null);
+      setColleagueSpeech(null);
+      setActiveObjectPopup(null);
+      setDockContext(null);
+      setDockReaction(null);
+      pendingActionRef.current = null;
+      pendingZoneRef.current = classifyClickedZone(hitPoint.x, hitPoint.z);
+      moveSeqRef.current += 1;
+      setMoveCommand({
+        id: moveSeqRef.current,
+        path: res.path,
+        destination: res.destination
+      });
+      setDestMarker({ pos: res.destination, active: true });
+      setFollowPlayer(true);
+    },
+    [seatedState]
+  );
 
   const handleDestinationReached = useCallback(() => {
     setDestMarker((prev) => (prev ? { ...prev, active: false } : null));
+    const pendingAct = pendingActionRef.current;
+    pendingActionRef.current = null;
+
+    if (pendingAct === 'get_water' || pendingAct === 'get_coffee') {
+      const isWater = pendingAct === 'get_water';
+      setActiveProp(isWater ? 'water' : 'coffee');
+      showTimedReaction(
+        isWater
+          ? 'Filling your cup with chilled water at the dispenser...'
+          : 'Pouring hot Lagos coffee into your mug at the dispenser...',
+        3800
+      );
+      if (actionPropTimerRef.current) clearTimeout(actionPropTimerRef.current);
+      actionPropTimerRef.current = setTimeout(() => setActiveProp(null), 3800);
+      return;
+    }
+
+    if (pendingAct === 'sit_reception') {
+      setSeatedState({
+        mode: 'sitting',
+        seatPos: [-6.8, 0.02, 7.12],
+        seatRotY: Math.PI,
+        standPos: [-5.35, 0, 6.7]
+      });
+      showTimedReaction('Seated on the Reception lounge sofa.');
+      return;
+    }
+
+    if (pendingAct === 'play_snooker') {
+      setActiveProp('snooker');
+      setSnookerShotNonce((n) => n + 1);
+      showTimedReaction('Taking a crisp break shot on the snooker table!', 4400);
+      if (actionPropTimerRef.current) clearTimeout(actionPropTimerRef.current);
+      actionPropTimerRef.current = setTimeout(() => setActiveProp(null), 4400);
+      return;
+    }
+
+    if (pendingAct === 'gist_colleague') {
+      const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+      const baseNpc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+      const npc = { ...baseNpc, role: deriveLeadRoleTitle(jobTitle, unitKey) };
+      npcProximityCooldownRef.current[npc.id] = Date.now();
+      setPassingGreeting(null);
+      setColleagueSpeech({ npc, turns: pickRandomConversation(npc), step: 0 });
+      return;
+    }
+
+    if (pendingAct === 'lead_work_review' || pendingAct === 'lead_alignment_chat') {
+      const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+      const baseNpc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+      const npc = { ...baseNpc, role: deriveLeadRoleTitle(jobTitle, unitKey) };
+      npcProximityCooldownRef.current[npc.id] = Date.now();
+      setPassingGreeting(null);
+      setColleagueSpeech({
+        npc,
+        turns:
+          pendingAct === 'lead_work_review'
+            ? getLeadReviewConversation(npc)
+            : getLeadAlignmentConversation(npc),
+        step: 0,
+        showReturnToSeat: true
+      });
+      return;
+    }
+
+    if (pendingAct === 'bu_brainstorm_session') {
+      const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+      const baseNpc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+      const campaign = pickRandomBrainstormConversation();
+      const npc = {
+        ...baseNpc,
+        role: `${deriveLeadRoleTitle(jobTitle, unitKey)} · ${campaign.title}`
+      };
+      npcProximityCooldownRef.current[npc.id] = Date.now();
+      setPassingGreeting(null);
+      setColleagueSpeech({
+        npc,
+        turns: campaign.turns,
+        step: 0,
+        showReturnToSeat: true
+      });
+      return;
+    }
+
+    if (pendingAct === 'bu_alignment_huddle') {
+      const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+      const baseNpc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+      const npc = { ...baseNpc, role: deriveLeadRoleTitle(jobTitle, unitKey) };
+      npcProximityCooldownRef.current[npc.id] = Date.now();
+      setPassingGreeting(null);
+      setColleagueSpeech({
+        npc,
+        turns: getBUAlignmentHuddleConversation(npc),
+        step: 0,
+        isBuAlignmentHuddle: true
+      });
+      // Alignment lasts max 3 minutes (180,000ms), then pops "Get back to work"
+      if (buAlignmentTimerRef.current) clearTimeout(buAlignmentTimerRef.current);
+      buAlignmentTimerRef.current = setTimeout(() => {
+        finishBuAlignmentHuddle();
+      }, 180000);
+      return;
+    }
+
+    if (pendingAct === 'tgit_center') {
+      showTimedReaction('TGIT is live! Mingling with the whole X3M crew at the center hub!', 5000);
+      return;
+    }
+
+    if (pendingAct === 'arrive_seat') {
+      nearAssignedSeatRef.current = true;
+      setNearAssignedSeat(true);
+      return;
+    }
+
+    if (pendingAct === 'eat_breakfast' || pendingAct === 'eat_lunch_home' || pendingAct === 'chowdeck_eat_at_desk') {
+      const mType =
+        pendingAct === 'eat_breakfast'
+          ? 'breakfast'
+          : pendingAct === 'chowdeck_eat_at_desk'
+            ? 'lunch_chowdeck'
+            : 'lunch_home';
+      setSeatedState({
+        mode: 'sitting',
+        seatPos: assignedDesk.seatPos,
+        seatRotY: assignedDesk.seatRotY,
+        standPos: assignedDesk.standPos
+      });
+      setMealOnDesk(mType);
+      setActiveProp('eating');
+      showTimedReaction(
+        mType === 'breakfast'
+          ? 'Enjoying your breakfast plate at your desk!'
+          : mType === 'lunch_chowdeck'
+            ? 'Unpacked your Chowdeck order — enjoying lunch at your desk!'
+            : 'Enjoying your home-cooked meal at your desk!',
+        6500
+      );
+      if (mealTimerRef.current) clearTimeout(mealTimerRef.current);
+      mealTimerRef.current = setTimeout(() => {
+        setActiveProp(null);
+        setMealOnDesk(null);
+      }, 6500);
+      return;
+    }
+
+    if (pendingAct === 'chowdeck_pickup') {
+      showTimedReaction('Chowdeck Rider: "Here\'s your hot order, boss! Enjoy your meal!"', 3200);
+      setActiveProp('chowdeck_bag');
+      setTimeout(() => {
+        setChowdeckArrived(false);
+        walkToSpot(assignedDesk.standPos, assignedDesk.seatRotY, 'chowdeck_eat_at_desk');
+        setActiveProp('chowdeck_bag');
+      }, 1800);
+      return;
+    }
+
+    // Check if character STOPPED right next to an NPC in another BU -> start varied conversation
+    pendingZoneRef.current = null;
+    const myUnit = assignedDesk.unitCode;
+    const stoppedNearOtherNpc = Object.values(BU_COLLEAGUES).find(
+      (n) =>
+        n.unitCode !== myUnit &&
+        Math.hypot(playerPosRef.current.x - n.position[0], playerPosRef.current.z - n.position[2]) <= 2.1
+    );
+    if (stoppedNearOtherNpc) {
+      npcProximityCooldownRef.current[stoppedNearOtherNpc.id] = Date.now();
+      setPassingGreeting(null);
+      setColleagueSpeech({
+        npc: stoppedNearOtherNpc,
+        turns: pickRandomConversation(stoppedNearOtherNpc),
+        step: 0
+      });
+      return;
+    }
+
+    // Update live seat proximity (FloatingSeatDock handles "Sit down", "Get to work", "Gist" automatically)
+    const distToMyDesk = Math.hypot(
+      playerPosRef.current.x - assignedDesk.deskPos[0],
+      playerPosRef.current.z - assignedDesk.deskPos[2]
+    );
+    const isNear = distToMyDesk <= 2.35;
+    if (isNear !== nearAssignedSeatRef.current) {
+      nearAssignedSeatRef.current = isNear;
+      setNearAssignedSeat(isNear);
+    }
+  }, [assignedDesk, finishBuAlignmentHuddle, jobTitle, showTimedReaction, walkToSpot]);
+
+  const handleManualMoveStop = useCallback(() => {
+    if (shouldWalkInRef.current || colleagueSpeechRef.current) return;
+    const myUnit = assignedDesk.unitCode;
+    const stoppedNearOtherNpc = Object.values(BU_COLLEAGUES).find(
+      (n) =>
+        n.unitCode !== myUnit &&
+        Math.hypot(playerPosRef.current.x - n.position[0], playerPosRef.current.z - n.position[2]) <= 1.85
+    );
+    if (stoppedNearOtherNpc) {
+      npcProximityCooldownRef.current[stoppedNearOtherNpc.id] = Date.now();
+      setPassingGreeting(null);
+      setDockContext(null);
+      setColleagueSpeech({
+        npc: stoppedNearOtherNpc,
+        turns: pickRandomConversation(stoppedNearOtherNpc),
+        step: 0
+      });
+    }
+  }, [assignedDesk.unitCode]);
+
+  const handleManualMoveStart = useCallback(() => {
+    pendingZoneRef.current = null;
+    pendingActionRef.current = null;
+    setSeatedState(null);
+    setActiveProp(null);
+    setColleagueSpeech(null);
+    setActiveObjectPopup(null);
+    setDestMarker(null);
+    setDockContext(null);
+    setDockReaction(null);
+    setFollowPlayer(true);
   }, []);
+
+  const handleDockAction = useCallback(
+    (action: DockActionItem) => {
+      if (isFirstBUArrival) {
+        setIsFirstBUArrival(false);
+      }
+      if (action.id === 'sit_desk') {
+        setSeatedState({
+          mode: 'sitting',
+          seatPos: assignedDesk.seatPos,
+          seatRotY: assignedDesk.seatRotY,
+          standPos: assignedDesk.standPos
+        });
+        showTimedReaction('Seated at your desk — ready whenever you are.');
+        // Auto-hide the floating seat dock cleanly after max 10 seconds (8s)
+        if (seatDockHideTimerRef.current) clearTimeout(seatDockHideTimerRef.current);
+        seatDockHideTimerRef.current = setTimeout(() => setSeatDockAutoHidden(true), 8000);
+      } else if (action.id === 'work_desk') {
+        setSeatedState({
+          mode: 'typing',
+          seatPos: assignedDesk.seatPos,
+          seatRotY: assignedDesk.seatRotY,
+          standPos: assignedDesk.standPos
+        });
+        showTimedReaction('Locked in at your desk — working on your computer!');
+        // Auto-hide the floating seat dock cleanly after max 10 seconds (8s)
+        if (seatDockHideTimerRef.current) clearTimeout(seatDockHideTimerRef.current);
+        seatDockHideTimerRef.current = setTimeout(() => setSeatDockAutoHidden(true), 8000);
+      } else if (action.id === 'gist_desk') {
+        const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+        const npc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+        const standX = npc.position[0] + (npc.rotY < 0 ? -0.9 : 0.9);
+        const standZ = npc.position[2];
+        const faceYaw = Math.atan2(npc.position[0] - standX, npc.position[2] - standZ);
+        walkToSpot([standX, npc.position[1], standZ], faceYaw, 'gist_colleague');
+      } else if (action.id === 'get_water') {
+        walkToSpot([0.66, 0, 4.9], Math.PI / 2, 'get_water');
+      } else if (action.id === 'get_coffee') {
+        walkToSpot([0.66, 0, 4.9], Math.PI / 2, 'get_coffee');
+      } else if (action.id === 'stand_up') {
+        setSeatedState(null);
+        setDockReaction(null);
+        setSeatDockAutoHidden(false);
+        if (seatDockHideTimerRef.current) clearTimeout(seatDockHideTimerRef.current);
+      } else if (action.reaction) {
+        showTimedReaction(action.reaction);
+      }
+    },
+    [assignedDesk, isFirstBUArrival, showTimedReaction, walkToSpot]
+  );
+
+  const handleObjectAction = useCallback(
+    (actionId: string) => {
+      if (actionId === 'get_water') {
+        walkToSpot([0.66, 0, 4.9], Math.PI / 2, 'get_water');
+      } else if (actionId === 'get_coffee') {
+        walkToSpot([0.66, 0, 4.9], Math.PI / 2, 'get_coffee');
+      } else if (actionId === 'sit_reception') {
+        walkToSpot([-5.35, 0, 6.7], -Math.PI * 0.75, 'sit_reception');
+      } else if (actionId === 'play_snooker') {
+        walkToSpot([-0.6, 0, -2.42], Math.PI, 'play_snooker');
+      }
+    },
+    [walkToSpot]
+  );
+
+  const handleEncounterChoice = useCallback(
+    (encounterId: string, optionId: string) => {
+      setActiveEvent(null);
+
+      if (encounterId === 'welcome_reception' && !shouldWalkInRef.current) {
+        const distToDesk = Math.hypot(
+          playerPosRef.current.x - assignedDesk.standPos[0],
+          playerPosRef.current.z - assignedDesk.standPos[2]
+        );
+        if (distToDesk > 1.2) {
+          walkToSpot(assignedDesk.standPos, assignedDesk.seatRotY, 'arrive_seat');
+        } else {
+          setDockContext('my_desk');
+        }
+        return;
+      }
+
+      if (encounterId === 'breakfast_choice' && optionId === 'now') {
+        const distToDesk = Math.hypot(
+          playerPosRef.current.x - assignedDesk.deskPos[0],
+          playerPosRef.current.z - assignedDesk.deskPos[2]
+        );
+        if (distToDesk <= 2.4) {
+          setSeatedState({
+            mode: 'sitting',
+            seatPos: assignedDesk.seatPos,
+            seatRotY: assignedDesk.seatRotY,
+            standPos: assignedDesk.standPos
+          });
+          setMealOnDesk('breakfast');
+          setActiveProp('eating');
+          if (mealTimerRef.current) clearTimeout(mealTimerRef.current);
+          mealTimerRef.current = setTimeout(() => {
+            setActiveProp(null);
+            setMealOnDesk(null);
+          }, 6500);
+        } else {
+          walkToSpot(assignedDesk.standPos, assignedDesk.seatRotY, 'eat_breakfast');
+        }
+        return;
+      }
+
+      if (encounterId === 'cd_passing' && optionId === 'busy') {
+        setSeatedState({
+          mode: 'typing',
+          seatPos: assignedDesk.seatPos,
+          seatRotY: assignedDesk.seatRotY,
+          standPos: assignedDesk.standPos
+        });
+        return;
+      }
+
+      if (encounterId === 'bu_brainstorm' && optionId === 'join') {
+        applyWalletEvent('bu_brainstorm', 5000);
+        const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+        setBuAlignmentUnit(unitKey);
+        const npc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+        const standX = npc.position[0] + (npc.rotY < 0 ? -0.9 : 0.9);
+        const standZ = npc.position[2];
+        const faceYaw = Math.atan2(npc.position[0] - standX, npc.position[2] - standZ);
+        walkToSpot([standX, npc.position[1], standZ], faceYaw, 'bu_brainstorm_session');
+        return;
+      }
+
+      if (encounterId === 'lead_alignment_chat' && optionId === 'go_chat') {
+        const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+        const npc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+        const standX = npc.position[0] + (npc.rotY < 0 ? -0.9 : 0.9);
+        const standZ = npc.position[2];
+        const faceYaw = Math.atan2(npc.position[0] - standX, npc.position[2] - standZ);
+        walkToSpot([standX, npc.position[1], standZ], faceYaw, 'lead_alignment_chat');
+        return;
+      }
+
+      if (encounterId === 'work_review_lead' && optionId === 'review_now') {
+        const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+        const npc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+        const standX = npc.position[0] + (npc.rotY < 0 ? -0.9 : 0.9);
+        const standZ = npc.position[2];
+        const faceYaw = Math.atan2(npc.position[0] - standX, npc.position[2] - standZ);
+        walkToSpot([standX, npc.position[1], standZ], faceYaw, 'lead_work_review');
+        return;
+      }
+
+      if (encounterId === 'bu_alignment') {
+        const storageKey = 'x3m_align_misses';
+        if (optionId === 'attend') {
+          if (typeof window !== 'undefined') window.localStorage.setItem(storageKey, '0');
+          applyWalletEvent('bu_alignment_attend', 5000);
+          const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+          setBuAlignmentUnit(unitKey);
+          const npc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+          const standX = npc.position[0] + (npc.rotY < 0 ? -0.9 : 0.9);
+          const standZ = npc.position[2];
+          const faceYaw = Math.atan2(npc.position[0] - standX, npc.position[2] - standZ);
+          walkToSpot([standX, npc.position[1], standZ], faceYaw, 'bu_alignment_huddle');
+        } else {
+          applyWalletEvent('bu_alignment_miss', -5000);
+          const prevMisses =
+            typeof window !== 'undefined'
+              ? parseInt(window.localStorage.getItem(storageKey) || '0', 10) || 0
+              : 0;
+          const nextMisses = prevMisses + 1;
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem(storageKey, nextMisses >= 3 ? '0' : String(nextMisses));
+          }
+          if (nextMisses >= 3) {
+            pushAgencyNotification({
+              type: 'HR_NOTICE',
+              title: 'Official HR Query',
+              message: `Issued for missing 3 consecutive ${assignedDesk.unitCode} Morning Alignment sessions.`,
+              payload: {
+                kind: 'QUERY',
+                playerName: playerName || 'X3M Associate',
+                jobTitle: jobTitle || 'Agency Associate',
+                businessUnit: unitName || assignedDesk.unitCode,
+                category: 'BU_ALIGNMENT',
+                missedCount: 3,
+                penaltyTotal: 15000,
+                issuedDate: new Date().toLocaleDateString('en-US', {
+                  month: 'long',
+                  day: 'numeric',
+                  year: 'numeric'
+                })
+              }
+            });
+          }
+        }
+        return;
+      }
+
+      if (encounterId === 'ceo_walkby' && optionId === 'stay_busy') {
+        const distToDesk = Math.hypot(
+          playerPosRef.current.x - assignedDesk.deskPos[0],
+          playerPosRef.current.z - assignedDesk.deskPos[2]
+        );
+        if (distToDesk <= 2.4) {
+          setSeatedState({
+            mode: 'typing',
+            seatPos: assignedDesk.seatPos,
+            seatRotY: assignedDesk.seatRotY,
+            standPos: assignedDesk.standPos
+          });
+        }
+        return;
+      }
+
+      if (encounterId === 'tgit_thursday') {
+        const storageKey = 'x3m_tgit_misses';
+        if (optionId === 'attend_tgit') {
+          if (typeof window !== 'undefined') window.localStorage.setItem(storageKey, '0');
+          applyWalletEvent('tgit_attend', 5000);
+          setTgitGatheringActive(true);
+          setPreset('overview');
+          walkToSpot([-0.35, 0, -0.35], 0, 'tgit_center');
+          if (tgitTimerRef.current) clearTimeout(tgitTimerRef.current);
+          tgitTimerRef.current = setTimeout(() => setTgitGatheringActive(false), 24000);
+        } else {
+          applyWalletEvent('tgit_miss', -5000);
+          const prevMisses =
+            typeof window !== 'undefined'
+              ? parseInt(window.localStorage.getItem(storageKey) || '0', 10) || 0
+              : 0;
+          const nextMisses = prevMisses + 1;
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem(storageKey, nextMisses >= 3 ? '0' : String(nextMisses));
+          }
+          if (nextMisses >= 3) {
+            pushAgencyNotification({
+              type: 'HR_NOTICE',
+              title: 'Official HR Query',
+              message: 'Issued for missing 3 consecutive TGIT (Thank God It\'s Thursday) sessions.',
+              payload: {
+                kind: 'QUERY',
+                playerName: playerName || 'X3M Associate',
+                jobTitle: jobTitle || 'Agency Associate',
+                businessUnit: unitName || assignedDesk.unitCode,
+                category: 'TGIT',
+                missedCount: 3,
+                penaltyTotal: 15000,
+                issuedDate: new Date().toLocaleDateString('en-US', {
+                  month: 'long',
+                  day: 'numeric',
+                  year: 'numeric'
+                })
+              }
+            });
+          }
+        }
+        return;
+      }
+
+      if (encounterId === 'lunch_time' && optionId === 'brought_food') {
+        const distToDesk = Math.hypot(
+          playerPosRef.current.x - assignedDesk.deskPos[0],
+          playerPosRef.current.z - assignedDesk.deskPos[2]
+        );
+        if (distToDesk <= 2.4) {
+          setSeatedState({
+            mode: 'sitting',
+            seatPos: assignedDesk.seatPos,
+            seatRotY: assignedDesk.seatRotY,
+            standPos: assignedDesk.standPos
+          });
+          setMealOnDesk('lunch_home');
+          setActiveProp('eating');
+          if (mealTimerRef.current) clearTimeout(mealTimerRef.current);
+          mealTimerRef.current = setTimeout(() => {
+            setActiveProp(null);
+            setMealOnDesk(null);
+          }, 6800);
+        } else {
+          walkToSpot(assignedDesk.standPos, assignedDesk.seatRotY, 'eat_lunch_home');
+        }
+        return;
+      }
+
+      if (encounterId === 'lunch_time' && optionId === 'order_chowdeck') {
+        setActiveProp('phone');
+        if (actionPropTimerRef.current) clearTimeout(actionPropTimerRef.current);
+        actionPropTimerRef.current = setTimeout(() => {
+          setActiveProp(null);
+        }, 4200);
+
+        // Order arrives after 2–3 minutes (120–165s) with branded bike & rider at the gate
+        if (chowdeckTimerRef.current) clearTimeout(chowdeckTimerRef.current);
+        const deliveryDelayMs = 120000 + Math.floor(Math.random() * 45000);
+        chowdeckTimerRef.current = setTimeout(() => {
+          setChowdeckArrived(true);
+          setActiveEvent(CHOWDECK_ARRIVED_EVENT);
+        }, deliveryDelayMs);
+        return;
+      }
+
+      if (encounterId === 'get_back_to_work' && optionId === 'return_seat') {
+        walkToSpot(assignedDesk.standPos, assignedDesk.seatRotY, 'arrive_seat');
+        return;
+      }
+
+      if (encounterId === 'chowdeck_arrived' && optionId === 'go_pickup') {
+        setPreset('entrance');
+        walkToSpot([-17.2, 0, 5.1], -Math.PI / 2, 'chowdeck_pickup');
+      }
+    },
+    [
+      applyWalletEvent,
+      assignedDesk,
+      jobTitle,
+      playerName,
+      pushAgencyNotification,
+      unitName,
+      walkToSpot
+    ]
+  );
 
   const handleFollowInterrupt = useCallback(() => {
     setFollowPlayer(false);
   }, []);
 
   return (
-    <div
-      className="fixed inset-0 w-full h-full overflow-hidden bg-[#141820] select-none"
-      onPointerDown={(e) => {
-        pointerDownRef.current = { x: e.clientX, y: e.clientY, time: performance.now() };
-      }}
-    >
+    <div className="fixed inset-0 w-full h-full overflow-hidden bg-[#141820] select-none">
       {/* 3D Canvas */}
       {mounted && (
         <Canvas
@@ -1815,22 +2932,89 @@ export function X3MOfficeScene({
             <Lightformer intensity={0.6} position={[0, 12, -8]} scale={[14, 4, 1]} color="#FFFFFF" />
           </Environment>
 
-          <ExteriorEnvironment onFloorPointerUp={handleFloorPointerUp} />
-          <OfficeArchitecture onFloorPointerUp={handleFloorPointerUp} />
-          <ReceptionArea doorOpenRef={doorOpenRef} />
-          <BusinessUnitsAndHub onFloorPointerUp={handleFloorPointerUp} />
-          <DestinationMarker3D marker={destMarker} invalidRipple={invalidRipple} />
+          <group onClick={handleSceneClick}>
+            <ExteriorEnvironment />
+            <OfficeArchitecture />
+            <ReceptionArea doorOpenRef={doorOpenRef} onSelectObject={handleSelectInteractiveObject} />
+            <BusinessUnitsAndHub
+              onSelectObject={handleSelectInteractiveObject}
+              snookerShotNonce={snookerShotNonce}
+            />
+          </group>
+          <OfficeNPCs
+            talkingNpcId={colleagueSpeech?.npc.id ?? null}
+            passingGreeting={passingGreeting}
+            tgitGatheringActive={tgitGatheringActive}
+            buAlignmentUnit={buAlignmentUnit}
+          />
+          <CreativeDirectorWalkbyNPC active={cdWalkingActive} deskPos={assignedDesk.deskPos} />
+          <SteveBabaekoWalkbyNPC active={ceoWalkingActive} anchorPos={ceoAnchorPos} />
+          <DeskMealPlate3D deskPos={assignedDesk.deskPos} mealType={mealOnDesk} />
+          <ChowdeckDeliveryScene3D visible={chowdeckArrived} />
+          <AssignedDeskIndicator3D deskPos={assignedDesk.deskPos} seatPos={assignedDesk.seatPos} />
+          <DestinationMarker3D marker={destMarker} />
+
+          {/* Statutory Floating Seat Actions ("Sit down", "Get to work", "Gist") when in close radius */}
+          {nearAssignedSeat &&
+            !seatDockAutoHidden &&
+            !shouldWalkIn &&
+            !colleagueSpeech &&
+            !activeObjectPopup &&
+            !(activeEvent && isCharacterAnchoredEvent(activeEvent.id)) && (
+              <Html
+                position={[
+                  assignedDesk.deskPos[0],
+                  assignedDesk.deskPos[1] + 2.25,
+                  assignedDesk.deskPos[2]
+                ]}
+                center
+                zIndexRange={[32, 0]}
+              >
+                <FloatingSeatDock
+                  isSeatedOrTyping={Boolean(seatedState)}
+                  isFirstResumptionArrival={isFirstBUArrival}
+                  onAction={handleDockAction}
+                />
+              </Html>
+            )}
+
+          {/* Character-Anchored Pop-Ups (Breakfast, Lunch, Get Back to Work) */}
+          {activeEvent && isCharacterAnchoredEvent(activeEvent.id) && !colleagueSpeech && (
+            <Html position={charPopupPos} center zIndexRange={[38, 0]}>
+              <FloatingCharacterEventCard
+                event={activeEvent}
+                onSelect={handleEncounterChoice}
+                onDismiss={() => setActiveEvent(null)}
+              />
+            </Html>
+          )}
+
+          {activeObjectPopup && (
+            <Html position={activeObjectPopup.pos} center zIndexRange={[35, 0]}>
+              <FloatingObjectDock
+                objectKey={activeObjectPopup.key}
+                onSelect={handleObjectAction}
+                onClose={() => setActiveObjectPopup(null)}
+              />
+            </Html>
+          )}
 
           <OfficePlayerCharacter
             unitCode={unitCode}
             shouldWalkIn={shouldWalkIn}
             walkKey={walkKey}
             moveCommand={moveCommand}
+            seatedState={seatedState}
+            activeProp={activeProp}
             appearance={appearance}
             playerPosRef={playerPosRef}
+            joystickRef={joystickRef}
             onWalkProgress={handleWalkProgress}
             onArrive={handleArriveAtBU}
             onDestinationReached={handleDestinationReached}
+            onManualMoveStart={handleManualMoveStart}
+            onManualMoveStop={handleManualMoveStop}
+            onFirstMove={handleFirstMove}
           />
 
           <ContactShadows
@@ -1862,15 +3046,6 @@ export function X3MOfficeScene({
             onFollowInterrupt={handleFollowInterrupt}
           />
         </Canvas>
-      )}
-
-      {navToast && (
-        <div
-          role="status"
-          className="pointer-events-none fixed bottom-20 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-[#181C24]/95 border border-rose-500/45 text-xs font-display font-semibold text-rose-200 shadow-elevation-3 animate-in fade-in duration-150"
-        >
-          {navToast}
-        </div>
       )}
 
       {/* =====================================================================
@@ -1953,7 +3128,10 @@ export function X3MOfficeScene({
               <span className="sm:hidden">Hub</span>
             </button>
 
-            <NotificationCenter initialNotifications={initialNotifications} />
+            <NotificationCenter
+              initialNotifications={initialNotifications}
+              incomingNotification={incomingNotification}
+            />
             <LogoutButton className="!px-2.5 sm:!px-3 !text-xs whitespace-nowrap" />
           </div>
         </div>
@@ -2101,10 +3279,144 @@ export function X3MOfficeScene({
         </aside>
       )}
 
+      {/* First-Movement & Occasional Top-Center Navigation/Action Hint */}
+      {showMoveTip && (
+        <div
+          role="status"
+          className="pointer-events-none fixed top-[5.8rem] md:top-[4.75rem] left-1/2 -translate-x-1/2 z-30 max-w-[92vw] px-4 py-2 rounded-full bg-[#0B0F19]/92 backdrop-blur-xl border border-amber-400/35 text-[11px] sm:text-xs font-display font-semibold text-white text-center shadow-elevation-4 animate-in fade-in slide-in-from-top-2 duration-200"
+        >
+          {moveTipText}
+        </div>
+      )}
+
       {/* =====================================================================
-          9-5 INTERACTIVE AGENCY POPUPS (COFFEE, BREAKFAST, CD PASSING, ETC.)
+          COLLEAGUE SPEECH BOX (WHEN GISTING WITH BU COLLEAGUE NPC)
           ===================================================================== */}
-      <AgencyDailyEncounters ready={encountersReady} triggerSignal={encounterTrigger} />
+      {colleagueSpeech && (
+        <div
+          role="dialog"
+          aria-label={`Conversation with ${colleagueSpeech.npc.name}`}
+          className="pointer-events-auto fixed bottom-[4.75rem] md:bottom-20 left-3 right-3 sm:left-6 sm:right-auto z-30 max-w-sm rounded-2xl bg-[#131722]/94 backdrop-blur-xl border border-rose-400/35 p-4 shadow-2xl animate-in fade-in slide-in-from-bottom-2 duration-200"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-xs font-display font-bold text-white">
+                {colleagueSpeech.npc.name}
+              </div>
+              <div className="text-[10px] font-display font-semibold uppercase tracking-wider text-amber-400">
+                {colleagueSpeech.npc.role}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setColleagueSpeech(null);
+                setBuAlignmentUnit(null);
+              }}
+              aria-label="Close conversation"
+              className="text-white/50 hover:text-white transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="mt-2.5 space-y-2">
+            {colleagueSpeech.turns
+              .slice(colleagueSpeech.step * 2, colleagueSpeech.step * 2 + 2)
+              .map((turn, idx) => (
+                <div
+                  key={idx}
+                  className={`rounded-xl px-3 py-2 text-xs font-body leading-relaxed ${turn.speaker === 'player'
+                    ? 'bg-white/[0.08] text-amber-200 border border-white/10'
+                    : 'bg-rose-500/15 text-white/95 border border-rose-400/25'
+                    }`}
+                >
+                  <span className="block text-[9px] font-display font-bold uppercase tracking-wider opacity-75 mb-0.5">
+                    {turn.speaker === 'player' ? playerName || 'You' : colleagueSpeech.npc.name}
+                  </span>
+                  {turn.text}
+                </div>
+              ))}
+          </div>
+          <div className="mt-3 flex items-center gap-2">
+            {colleagueSpeech.step === 0 && colleagueSpeech.turns.length > 2 && (
+              <button
+                type="button"
+                onClick={() =>
+                  setColleagueSpeech((prev) => (prev ? { ...prev, step: 1 } : null))
+                }
+                className="px-3 py-1.5 rounded-xl bg-brand-gradient-primary text-white text-[11px] font-display font-bold cursor-pointer shadow-sm"
+              >
+                Keep gisting
+              </button>
+            )}
+            {colleagueSpeech.isBuAlignmentHuddle ? (
+              <button
+                type="button"
+                onClick={finishBuAlignmentHuddle}
+                className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#11151E] text-[11px] font-display font-bold cursor-pointer shadow-sm"
+              >
+                Finish alignment
+              </button>
+            ) : colleagueSpeech.showReturnToSeat ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setColleagueSpeech(null);
+                  setBuAlignmentUnit(null);
+                  setSeatDockAutoHidden(false);
+                  walkToSpot(assignedDesk.standPos, assignedDesk.seatRotY, 'arrive_seat');
+                }}
+                className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#11151E] text-[11px] font-display font-bold cursor-pointer shadow-sm"
+              >
+                Return to my seat
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setColleagueSpeech(null);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white/85 text-[11px] font-display font-semibold cursor-pointer"
+              >
+                Wrap up
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          CIRCULAR AREA ACTION DOCK + TRANSLUCENT DIRECTION JOYSTICK
+          ===================================================================== */}
+      {!colleagueSpeech && (
+        <AreaActionDock
+          context={dockContext}
+          isSeatedOrTyping={Boolean(seatedState)}
+          isFirstResumptionArrival={isFirstBUArrival}
+          reactionText={dockReaction}
+          onAction={handleDockAction}
+          onClose={() => {
+            setDockContext(null);
+            setDockReaction(null);
+            setIsFirstBUArrival(false);
+          }}
+        />
+      )}
+
+      <VirtualJoystick vectorRef={joystickRef} onEngage={handleFirstMove} />
+
+      {/* =====================================================================
+          ORGANIC TIMED & RANDOM OFFICE POPUPS (NON-CHARACTER-ANCHORED)
+          ===================================================================== */}
+      {!dockContext &&
+        !colleagueSpeech &&
+        (!activeEvent || !isCharacterAnchoredEvent(activeEvent.id)) && (
+          <AgencyDailyEncounters
+            activeEvent={activeEvent}
+            onOptionSelected={handleEncounterChoice}
+            onDismiss={() => setActiveEvent(null)}
+          />
+        )}
 
       {/* =====================================================================
           DESKTOP BOTTOM CAMERA PRESETS
@@ -2121,11 +3433,10 @@ export function X3MOfficeScene({
               key={key}
               type="button"
               onClick={() => selectPreset(key)}
-              className={`px-3 py-1.5 rounded-full text-xs font-display font-bold whitespace-nowrap transition-all cursor-pointer ${
-                active
-                  ? 'bg-brand-gradient-primary text-white shadow-elevation-2'
-                  : 'text-white/85 hover:text-white hover:bg-white/15'
-              }`}
+              className={`px-3 py-1.5 rounded-full text-xs font-display font-bold whitespace-nowrap transition-all cursor-pointer ${active
+                ? 'bg-brand-gradient-primary text-white shadow-elevation-2'
+                : 'text-white/85 hover:text-white hover:bg-white/15'
+                }`}
             >
               {CAMERA_PRESETS[key].label}
             </button>
@@ -2163,11 +3474,10 @@ export function X3MOfficeScene({
                 type="button"
                 role="menuitem"
                 onClick={() => selectPreset('overview')}
-                className={`w-full px-3 py-2 rounded-xl text-xs font-display font-bold text-left flex items-center justify-between transition-all cursor-pointer ${
-                  preset === 'overview'
-                    ? 'bg-brand-gradient-primary text-white shadow-elevation-1'
-                    : 'bg-white/10 text-white hover:bg-white/15'
-                }`}
+                className={`w-full px-3 py-2 rounded-xl text-xs font-display font-bold text-left flex items-center justify-between transition-all cursor-pointer ${preset === 'overview'
+                  ? 'bg-brand-gradient-primary text-white shadow-elevation-1'
+                  : 'bg-white/10 text-white hover:bg-white/15'
+                  }`}
               >
                 <span>{CAMERA_PRESETS.overview.label}</span>
                 <span className="text-[10px] opacity-80">Full View</span>
@@ -2183,11 +3493,10 @@ export function X3MOfficeScene({
                       type="button"
                       role="menuitem"
                       onClick={() => selectPreset(key)}
-                      className={`px-2.5 py-2 rounded-xl text-xs font-display font-bold text-left truncate transition-all cursor-pointer ${
-                        active
-                          ? 'bg-brand-gradient-primary text-white shadow-elevation-1'
-                          : 'bg-white/[0.06] text-white/85 hover:bg-white/15'
-                      }`}
+                      className={`px-2.5 py-2 rounded-xl text-xs font-display font-bold text-left truncate transition-all cursor-pointer ${active
+                        ? 'bg-brand-gradient-primary text-white shadow-elevation-1'
+                        : 'bg-white/[0.06] text-white/85 hover:bg-white/15'
+                        }`}
                     >
                       {CAMERA_PRESETS[key].label}
                     </button>
