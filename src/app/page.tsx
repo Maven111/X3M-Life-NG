@@ -15,17 +15,27 @@ export default async function HomePage() {
   };
 
   try {
-    const user = await getVerifiedServerUser();
+    const user = await Promise.race([
+      getVerifiedServerUser(),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800))
+    ]);
 
     if (user) {
-      const player = await PlayerService.getPlayerByAuthId(user.id).catch(() => null);
+      const player = await Promise.race([
+        PlayerService.getPlayerByAuthId(user.id).catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1800))
+      ]);
       const activeEmployee = player?.employees?.[0] ?? null;
 
       session = {
         isAuthenticated: true,
         email: user.email,
-        displayName: player?.profile?.displayName ?? null,
-        needsOnboarding: !player?.profile || !activeEmployee,
+        displayName:
+          player?.profile?.displayName ??
+          (user.user_metadata?.first_name as string | undefined) ??
+          (user.user_metadata?.username as string | undefined) ??
+          null,
+        needsOnboarding: player ? !player.profile || !activeEmployee : false,
         roleTitle: activeEmployee?.jobRole?.title ?? null,
         unitCode: activeEmployee?.organisationUnit?.code ?? null
       };

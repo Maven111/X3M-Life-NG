@@ -8,7 +8,8 @@ import { CareerService } from '@/services/career.service';
 export const dynamic = 'force-dynamic';
 
 const PromoteSchema = z.object({
-  requestedSalary: z.number().int().positive().optional()
+  requestedSalary: z.number().int().positive().optional(),
+  fromNegotiation: z.boolean().optional()
 });
 
 /**
@@ -45,7 +46,8 @@ export async function POST(req: Request) {
     const result = await CareerService.executePromotion(
       employee.id,
       clock.currentDay,
-      parsed.data.requestedSalary
+      parsed.data.requestedSalary,
+      Boolean(parsed.data.fromNegotiation)
     );
 
     return NextResponse.json(result);

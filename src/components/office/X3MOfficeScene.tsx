@@ -1,25 +1,32 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { ContactShadows, Environment, Lightformer, OrbitControls } from '@react-three/drei';
+import Link from 'next/link';
+import { Canvas, type ThreeEvent, useFrame, useThree } from '@react-three/fiber';
+import { ContactShadows, Environment, Html, Lightformer, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import {
   Briefcase,
+  CalendarCheck2,
   Camera,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
-  History,
   RotateCcw,
   ShieldCheck,
+  ShoppingBag,
   TrendingUp,
+  Users,
+  Volume2,
+  VolumeX,
   X
 } from 'lucide-react';
 import { Badge, BrandLogo } from '@/components/ui';
 import { LogoutButton } from '@/components/auth/LogoutButton';
 import { NotificationCenter } from '@/components/notifications/NotificationCenter';
-import type { NotificationItemDTO } from '@/services/notification.service';
+import { agencySound } from '@/lib/audio/agencySoundEngine';
+import type { NotificationItemDTO, QueryLetterPayload } from '@/services/notification.service';
 import {
   createEthosWallTexture,
   createOakFloorTexture,
@@ -33,10 +40,104 @@ import {
   PendantLight,
   PlanterDivider,
   PottedPlant,
+  SnookerTable,
+  WaterDispenser,
   WorkstationDesk
 } from './OfficeFurniture';
-import { OfficePlayerCharacter, type OfficeCharacterAppearance } from './OfficePlayerCharacter';
-import { AgencyDailyEncounters } from './AgencyDailyEncounters';
+import { OfficePlayerCharacter, type MoveCommand, type OfficeCharacterAppearance } from './OfficePlayerCharacter';
+import {
+  AgencyDailyEncounters,
+  BREAKFAST_EVENT,
+  BU_ALIGNMENT_EVENT,
+  BU_BRAINSTORM_EVENT,
+  BU_BRAINSTORM_REMINDER_EVENT,
+  CD_PASSING_EVENT,
+  CEO_WALKBY_EVENT,
+  CHOWDECK_ARRIVED_EVENT,
+  FloatingCharacterEventCard,
+  GET_BACK_TO_WORK_EVENT,
+  LEAD_ALIGNMENT_CHAT_EVENT,
+  LUNCH_TIME_EVENT,
+  TGIT_EVENT,
+  WELCOME_RECEPTION_EVENT,
+  WORK_REVIEW_LEAD_EVENT,
+  createDryRunEvent,
+  isCharacterAnchoredEvent,
+  type AgencyEncounter
+} from './AgencyDailyEncounters';
+import {
+  ChowdeckDeliveryScene3D,
+  CreativeDirectorWalkbyNPC,
+  DeskMealPlate3D,
+  SteveBabaekoWalkbyNPC
+} from './OfficePropsAndEvents3D';
+import {
+  classifyClickedZone,
+  findOfficePath,
+  getAssignedDeskInfo,
+  isPointInsideOfficeSpace,
+  type OfficeZoneKey
+} from './officeNavigation';
+import { VirtualJoystick } from './VirtualJoystick';
+import {
+  DEFAULT_PLAYER_ATTRIBUTES,
+  PlayerAttributesHUD,
+  type PlayerAttributes
+} from './PlayerAttributesHUD';
+import {
+  AreaActionDock,
+  FloatingObjectDock,
+  FloatingSeatDock,
+  type DockActionItem,
+  type DockContextKey,
+  type InteractiveObjectKey
+} from './AreaActionDock';
+import {
+  BU_COLLEAGUES,
+  OfficeNPCs,
+  getBUAlignmentHuddleConversation,
+  getLeadAlignmentConversation,
+  getLeadReviewConversation,
+  pickRandomBrainstormConversation,
+  pickRandomConversation,
+  pickRandomDryRunConversation,
+  pickRandomPassingGreeting,
+  pickRandomWeekendConversation,
+  pickRandomWeekendPassingGreeting,
+  resolveLeadForPlayer,
+  shouldTriggerWeekendNpcChat,
+  type ColleagueNPCConfig,
+  type DialogueTurn
+} from './OfficeNPCs';
+import {
+  PendingBriefsModal,
+  WeekendWorkModal,
+  buildDefaultPendingBriefs,
+  type SystemBriefItem,
+  type WeekendWorkStatus
+} from './WeekendWorkAndBriefsUI';
+import {
+  LeaveApplicationModal,
+  LeaveEligibilityPromptModal,
+  ReturnFromWalkModal,
+  RewardBurstOverlay,
+  WellnessActionModal,
+  WellnessQuickDock,
+  type RewardBurstEvent,
+  type WellnessActionKey
+} from './RewardAndWellnessUI';
+import {
+  CareerPromotionModal,
+  type CareerEligibilityDTO,
+  type NegotiationRejectedDTO,
+  type PromotionResultDTO
+} from './CareerPromotionModal';
+import { LifestyleModal } from './LifestyleModal';
+import {
+  formatNaira,
+  resolvePlayerGradeLevel,
+  type LifestyleItem
+} from './lifestyleCatalog';
 
 type CameraPresetKey = 'overview' | 'entrance' | 'reception' | 'bu1' | 'bu2' | 'bu3' | 'bu4';
 
@@ -84,17 +185,25 @@ const CAMERA_PRESETS: Record<
 function CameraController({
   preset,
   moveNonce,
-  controlsRef
+  followPlayer,
+  playerPosRef,
+  controlsRef,
+  onFollowInterrupt
 }: {
   preset: CameraPresetKey;
   moveNonce: number;
+  followPlayer: boolean;
+  playerPosRef: React.MutableRefObject<THREE.Vector3>;
   controlsRef: React.MutableRefObject<any>;
+  onFollowInterrupt?: () => void;
 }) {
   const { camera, size } = useThree();
   const desiredPos = useRef(new THREE.Vector3(...CAMERA_PRESETS.overview.pos));
   const desiredTarget = useRef(new THREE.Vector3(...CAMERA_PRESETS.overview.target));
   const isLerping = useRef(false);
   const initializedRef = useRef(false);
+  const followTargetTmp = useRef(new THREE.Vector3());
+  const followDeltaTmp = useRef(new THREE.Vector3());
 
   const isPortrait = size.width < 768 || size.width / Math.max(1, size.height) < 0.85;
 
@@ -132,24 +241,47 @@ function CameraController({
         controlsRef.current.update();
       }
       isLerping.current = false;
-    } else {
+    } else if (!followPlayer) {
       isLerping.current = true;
     }
-  }, [preset, moveNonce, isPortrait, camera, controlsRef]);
+  }, [preset, moveNonce, isPortrait, camera, controlsRef, followPlayer]);
 
   useEffect(() => {
     const ctrl = controlsRef.current;
     if (!ctrl) return;
     const stop = () => {
       isLerping.current = false;
+      onFollowInterrupt?.();
     };
     ctrl.addEventListener('start', stop);
     return () => ctrl.removeEventListener('start', stop);
-  }, [controlsRef]);
+  }, [controlsRef, onFollowInterrupt]);
 
   useFrame((_, delta) => {
-    if (!isLerping.current || !controlsRef.current) return;
-    const t = Math.min(1, delta * 4.2);
+    if (!controlsRef.current) return;
+    const dt = Math.min(delta, 0.05);
+
+    if (followPlayer) {
+      isLerping.current = false;
+      followTargetTmp.current.set(
+        playerPosRef.current.x,
+        playerPosRef.current.y + 0.9,
+        playerPosRef.current.z
+      );
+      const t = Math.min(1, dt * 3.0);
+      const prevTarget = controlsRef.current.target;
+      followDeltaTmp.current.subVectors(followTargetTmp.current, prevTarget).multiplyScalar(t);
+      prevTarget.add(followDeltaTmp.current);
+      camera.position.add(followDeltaTmp.current);
+      // Keep camera safely elevated above walls & furniture
+      if (camera.position.y < 5.2) {
+        camera.position.y = THREE.MathUtils.lerp(camera.position.y, 5.2, Math.min(1, dt * 4));
+      }
+      return;
+    }
+
+    if (!isLerping.current) return;
+    const t = Math.min(1, dt * 4.2);
     camera.position.lerp(desiredPos.current, t);
     controlsRef.current.target.lerp(desiredTarget.current, t);
     controlsRef.current.update();
@@ -162,6 +294,79 @@ function CameraController({
   });
 
   return null;
+}
+
+/**
+ * Subtle glowing indicator on the player's assigned BU workstation desk.
+ */
+function AssignedDeskIndicator3D({
+  deskPos,
+  seatPos
+}: {
+  deskPos: [number, number, number];
+  seatPos: [number, number, number];
+}) {
+  const ringRef = useRef<THREE.Mesh>(null);
+  useFrame(({ clock }) => {
+    if (!ringRef.current) return;
+    const s = 1 + Math.sin(clock.getElapsedTime() * 3.0) * 0.06;
+    ringRef.current.scale.set(s, s, 1);
+  });
+
+  return (
+    <group>
+      {/* Subtle amber halo under the player's assigned chair */}
+      <mesh ref={ringRef} position={[seatPos[0], seatPos[1] + 0.025, seatPos[2]]} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[0.42, 0.5, 28]} />
+        <meshBasicMaterial color="#F59E0B" transparent opacity={0.55} side={THREE.DoubleSide} />
+      </mesh>
+      {/* Crisp amber desk-edge nameplate accent */}
+      <mesh position={[deskPos[0], deskPos[1] + 0.785, deskPos[2] + 0.34]}>
+        <boxGeometry args={[0.36, 0.025, 0.06]} />
+        <meshStandardMaterial color="#F59E0B" emissive="#F59E0B" emissiveIntensity={0.75} roughness={0.3} />
+      </mesh>
+    </group>
+  );
+}
+
+/**
+ * Subtle 3D destination ring + inner pulse for click/tap-to-move feedback.
+ */
+function DestinationMarker3D({
+  marker
+}: {
+  marker: { pos: THREE.Vector3; active: boolean } | null;
+}) {
+  const outerRingRef = useRef<THREE.Mesh>(null);
+  const innerDotRef = useRef<THREE.Mesh>(null);
+
+  useFrame(({ clock }) => {
+    const t = clock.getElapsedTime();
+    if (outerRingRef.current && marker?.active) {
+      const pulse = 1 + Math.sin(t * 5.2) * 0.12;
+      outerRingRef.current.scale.set(pulse, pulse, 1);
+      outerRingRef.current.rotation.z = t * 0.9;
+    }
+    if (innerDotRef.current && marker?.active) {
+      const dotPulse = 0.85 + Math.cos(t * 5.2) * 0.2;
+      innerDotRef.current.scale.set(dotPulse, dotPulse, 1);
+    }
+  });
+
+  if (!marker?.active) return null;
+
+  return (
+    <group position={[marker.pos.x, marker.pos.y + 0.032, marker.pos.z]}>
+      <mesh ref={outerRingRef} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[0.26, 0.35, 28]} />
+        <meshBasicMaterial color="#F59E0B" transparent opacity={0.9} side={THREE.DoubleSide} />
+      </mesh>
+      <mesh ref={innerDotRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.004, 0]}>
+        <circleGeometry args={[0.11, 20]} />
+        <meshBasicMaterial color="#E11D48" transparent opacity={0.92} side={THREE.DoubleSide} />
+      </mesh>
+    </group>
+  );
 }
 
 function ZoneSign({
@@ -735,7 +940,13 @@ function ExteriorEnvironment() {
  * Reception Area: Sliding/opening double glass entrance portal, fluted-oak & white-marble
  * reception desk with ONLY the official "X" emblem in front, full X3M wall signage behind, and visitor lounge.
  */
-function ReceptionArea({ doorOpenRef }: { doorOpenRef: React.MutableRefObject<number> }) {
+function ReceptionArea({
+  doorOpenRef,
+  onSelectObject
+}: {
+  doorOpenRef: React.MutableRefObject<number>;
+  onSelectObject?: (obj: InteractiveObjectKey, pos: [number, number, number]) => void;
+}) {
   const [logoTex, setLogoTex] = useState<THREE.Texture | null>(null);
   const [xMarkTex, setXMarkTex] = useState<THREE.Texture | null>(null);
   const leftDoorRef = useRef<THREE.Group>(null);
@@ -835,15 +1046,7 @@ function ReceptionArea({ doorOpenRef }: { doorOpenRef: React.MutableRefObject<nu
           </mesh>
         </group>
 
-        {/* Welcome mat inside entrance */}
-        <mesh position={[0, 0.014, 0.85]} receiveShadow>
-          <boxGeometry args={[2.1, 0.02, 1.05]} />
-          <meshStandardMaterial color="#252A34" roughness={0.95} />
-        </mesh>
-        <mesh position={[0, 0.017, 0.85]}>
-          <boxGeometry args={[1.9, 0.02, 0.08]} />
-          <meshStandardMaterial color="#E11D48" roughness={0.85} />
-        </mesh>
+        {/* Entrance threshold kept clean (dark mat removed) */}
       </group>
 
       {/* 2. Freestanding Signature X3M Branding Feature Wall behind Reception */}
@@ -924,7 +1127,7 @@ function ReceptionArea({ doorOpenRef }: { doorOpenRef: React.MutableRefObject<nu
         </mesh>
         <mesh position={[0, 0.04, 0]}>
           <boxGeometry args={[3.28, 0.08, 0.78]} />
-          <meshStandardMaterial color="#171A21" roughness={0.6} />
+          <meshStandardMaterial color="#A87243" roughness={0.6} />
         </mesh>
         <mesh position={[0, 0.09, 0.42]}>
           <boxGeometry args={[3.22, 0.025, 0.02]} />
@@ -974,7 +1177,15 @@ function ReceptionArea({ doorOpenRef }: { doorOpenRef: React.MutableRefObject<nu
           <boxGeometry args={[4.8, 0.02, 2.9]} />
           <meshStandardMaterial color="#EFECE6" roughness={0.95} />
         </mesh>
-        <group position={[0, 0, 0.85]} rotation={[0, Math.PI, 0]}>
+        <group
+          position={[0, 0, 0.85]}
+          rotation={[0, Math.PI, 0]}
+          onClick={(e) => {
+            if (e.delta > 10) return;
+            e.stopPropagation();
+            onSelectObject?.('reception_chair', [-6.8, 1.38, 7.3]);
+          }}
+        >
           <mesh position={[0, 0.26, 0]} castShadow receiveShadow>
             <boxGeometry args={[2.35, 0.2, 0.86]} />
             <meshStandardMaterial color="#B4532A" roughness={0.82} />
@@ -1024,22 +1235,147 @@ function ReceptionArea({ doorOpenRef }: { doorOpenRef: React.MutableRefObject<nu
           </mesh>
         </group>
 
-        <group position={[-1.8, 0, -0.2]} rotation={[0, Math.PI / 2.2, 0]}>
-          <mesh position={[0, 0.38, 0]} castShadow receiveShadow>
-            <boxGeometry args={[0.72, 0.16, 0.68]} />
-            <meshStandardMaterial color="#1F2937" roughness={0.84} />
-          </mesh>
-          <mesh position={[0, 0.64, -0.27]} castShadow receiveShadow>
-            <boxGeometry args={[0.72, 0.46, 0.14]} />
-            <meshStandardMaterial color="#1F2937" roughness={0.84} />
-          </mesh>
-        </group>
       </group>
 
       <PottedPlant position={[-10.4, 0, 2.2]} scale={1.15} variant="fig" />
       <PottedPlant position={[-3.3, 0, 1.3]} scale={1.0} variant="monstera" />
       <PottedPlant position={[-9.9, 0, 7.6]} scale={0.95} variant="snake" />
+      <ReceptionChristmasTree position={[-3.35, 0, 7.25]} />
       <PendantLight position={[-6.8, 3.2, 3.15]} length={3.2} accentHex="#F59E0B" />
+    </group>
+  );
+}
+
+/**
+ * Festive animated Christmas Tree in Reception near the Visitor Sofa.
+ */
+function ReceptionChristmasTree({ position }: { position: [number, number, number] }) {
+  const starRef = useRef<THREE.Mesh>(null);
+  const lightRefs = useRef<Array<THREE.Mesh | null>>([]);
+
+  const ornaments = useMemo(() => {
+    const items: Array<{ pos: [number, number, number]; color: string; phase: number }> = [];
+    const palette = ['#EF4444', '#FBBF24', '#38BDF8', '#F8FAFC', '#F59E0B'];
+    const tiers = [
+      { y: 0.72, r: 0.56, count: 7 },
+      { y: 1.18, r: 0.44, count: 6 },
+      { y: 1.62, r: 0.31, count: 5 },
+      { y: 2.02, r: 0.19, count: 4 }
+    ];
+    let idx = 0;
+    tiers.forEach((tier, tIdx) => {
+      for (let i = 0; i < tier.count; i++) {
+        const angle = (i / tier.count) * Math.PI * 2 + tIdx * 0.45;
+        items.push({
+          pos: [Math.cos(angle) * tier.r, tier.y, Math.sin(angle) * tier.r],
+          color: palette[idx % palette.length],
+          phase: idx * 0.85
+        });
+        idx += 1;
+      }
+    });
+    return items;
+  }, []);
+
+  useFrame(({ clock }) => {
+    const t = clock.getElapsedTime();
+    if (starRef.current) {
+      starRef.current.rotation.y = t * 0.9;
+      const mat = starRef.current.material as THREE.MeshStandardMaterial;
+      mat.emissiveIntensity = 1.0 + Math.sin(t * 2.8) * 0.35;
+    }
+    lightRefs.current.forEach((mesh, i) => {
+      if (!mesh) return;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      mat.emissiveIntensity = 0.65 + Math.sin(t * 3.2 + ornaments[i].phase) * 0.55;
+    });
+  });
+
+  return (
+    <group position={position}>
+      {/* Festive Red & Gold Tree Base Skirt + Trunk */}
+      <mesh position={[0, 0.04, 0]} receiveShadow castShadow>
+        <cylinderGeometry args={[0.38, 0.44, 0.08, 20]} />
+        <meshStandardMaterial color="#B91C1C" roughness={0.65} />
+      </mesh>
+      <mesh position={[0, 0.28, 0]} castShadow>
+        <cylinderGeometry args={[0.1, 0.13, 0.46, 12]} />
+        <meshStandardMaterial color="#5C3A21" roughness={0.85} />
+      </mesh>
+
+      {/* Four Tiered Evergreen Pine Cones */}
+      <mesh position={[0, 0.78, 0]} castShadow receiveShadow>
+        <coneGeometry args={[0.64, 0.72, 16]} />
+        <meshStandardMaterial color="#14532D" roughness={0.82} />
+      </mesh>
+      <mesh position={[0, 1.24, 0]} castShadow receiveShadow>
+        <coneGeometry args={[0.5, 0.64, 16]} />
+        <meshStandardMaterial color="#166534" roughness={0.8} />
+      </mesh>
+      <mesh position={[0, 1.66, 0]} castShadow receiveShadow>
+        <coneGeometry args={[0.36, 0.56, 16]} />
+        <meshStandardMaterial color="#15803D" roughness={0.78} />
+      </mesh>
+      <mesh position={[0, 2.04, 0]} castShadow receiveShadow>
+        <coneGeometry args={[0.22, 0.44, 16]} />
+        <meshStandardMaterial color="#16A34A" roughness={0.76} />
+      </mesh>
+
+      {/* Glowing Golden Star Topper */}
+      <mesh ref={starRef} position={[0, 2.34, 0]} castShadow>
+        <octahedronGeometry args={[0.12, 0]} />
+        <meshStandardMaterial
+          color="#FDE047"
+          emissive="#F59E0B"
+          emissiveIntensity={1.1}
+          roughness={0.2}
+          metalness={0.5}
+        />
+      </mesh>
+      <pointLight position={[0, 2.1, 0]} intensity={0.85} distance={4.5} decay={2} color="#FDE68A" />
+
+      {/* Twinkling Ornaments & Fairy Lights */}
+      {ornaments.map((orn, idx) => (
+        <mesh
+          key={idx}
+          ref={(el) => {
+            lightRefs.current[idx] = el;
+          }}
+          position={orn.pos}
+        >
+          <sphereGeometry args={[0.042, 10, 10]} />
+          <meshStandardMaterial
+            color={orn.color}
+            emissive={orn.color}
+            emissiveIntensity={0.85}
+            roughness={0.25}
+          />
+        </mesh>
+      ))}
+
+      {/* Wrapped Gift Boxes under the Tree */}
+      <group position={[-0.28, 0.14, 0.28]} rotation={[0, 0.35, 0]}>
+        <mesh castShadow>
+          <boxGeometry args={[0.22, 0.2, 0.22]} />
+          <meshStandardMaterial color="#E11D48" roughness={0.5} />
+        </mesh>
+        <mesh position={[0, 0, 0]}>
+          <boxGeometry args={[0.23, 0.04, 0.04]} />
+          <meshStandardMaterial color="#FBBF24" roughness={0.35} />
+        </mesh>
+      </group>
+      <group position={[0.26, 0.11, 0.26]} rotation={[0, -0.4, 0]}>
+        <mesh castShadow>
+          <boxGeometry args={[0.18, 0.14, 0.18]} />
+          <meshStandardMaterial color="#0284C7" roughness={0.5} />
+        </mesh>
+      </group>
+      <group position={[0.05, 0.12, -0.32]} rotation={[0, 0.2, 0]}>
+        <mesh castShadow>
+          <boxGeometry args={[0.2, 0.16, 0.16]} />
+          <meshStandardMaterial color="#F59E0B" roughness={0.45} />
+        </mesh>
+      </group>
     </group>
   );
 }
@@ -1048,7 +1384,13 @@ function ReceptionArea({ doorOpenRef }: { doorOpenRef: React.MutableRefObject<nu
  * Connected Business Units (BU1, BU2, BU3) + Central Coffee & Brainstorm Hub.
  * Clean BU1/BU2/BU3 signposts (no subtitles), Road to Cannes award poster, & WE SPEAK AFRICA ethos wall.
  */
-function BusinessUnitsAndHub() {
+function BusinessUnitsAndHub({
+  onSelectObject,
+  snookerShotNonce = 0
+}: {
+  onSelectObject?: (obj: InteractiveObjectKey, pos: [number, number, number]) => void;
+  snookerShotNonce?: number;
+}) {
   const ethosTex = useMemo(() => createEthosWallTexture(), []);
   const oakFloorTex = useMemo(() => createOakFloorTexture(), []);
   const bu1DisplayTex = useMemo(
@@ -1175,7 +1517,7 @@ function BusinessUnitsAndHub() {
       {/* BU3 — FRONT-RIGHT QUADRANT */}
       <group position={[5.8, 0, 3.6]}>
         <WorkstationDesk position={[-1.5, 0, -1.05]} rotation={[0, 0, 0]} accentHex="#0EA5E9" screenTitle="BU3 · SOCIAL" screenVariant="analytics" chairColor="#1E2B36" />
-        <WorkstationDesk position={[0.5, 0, -1.05]} rotation={[0, 0, 0]} accentHex="#0EA5E9" screenTitle="BU3 · MOTION" screenVariant="moodboard" chairColor="#1E2B36" />
+        <WorkstationDesk position={[0.5, 0, -1.05]} rotation={[0, 0, 0]} accentHex="#0EA5E9" screenTitle="BU3 · SOCIAL TEAM" screenVariant="moodboard" chairColor="#1E2B36" />
         <WorkstationDesk position={[-1.5, 0, 1.05]} rotation={[0, Math.PI, 0]} accentHex="#0EA5E9" screenTitle="BU3 · DIGITAL" screenVariant="analytics" chairColor="#1E2B36" />
         <WorkstationDesk position={[0.5, 0, 1.05]} rotation={[0, Math.PI, 0]} accentHex="#0EA5E9" screenTitle="BU3 · CONTENT" screenVariant="deck" chairColor="#1E2B36" />
 
@@ -1287,40 +1629,26 @@ function BusinessUnitsAndHub() {
         <PottedPlant position={[2.6, 0.48, 2.4]} scale={0.95} variant="snake" />
       </group>
 
-      {/* CENTRAL CREATIVE HUB / COFFEE & BRAINSTORM ISLAND */}
-      <group position={[-0.6, 0, -4.4]}>
-        <mesh position={[0, 0.5, 0]} castShadow receiveShadow>
-          <boxGeometry args={[1.6, 1.0, 2.8]} />
-          <meshStandardMaterial color="#5E402A" roughness={0.62} />
-        </mesh>
-        <mesh position={[0, 1.03, 0]} castShadow receiveShadow>
-          <boxGeometry args={[1.76, 0.07, 2.96]} />
-          <meshStandardMaterial color="#F5F2EC" roughness={0.25} />
-        </mesh>
-        <mesh position={[0, 1.24, -0.85]}>
-          <boxGeometry args={[0.42, 0.36, 0.36]} />
-          <meshStandardMaterial color="#1F242D" metalness={0.75} roughness={0.28} />
-        </mesh>
-        <mesh position={[0, 1.28, -0.66]}>
-          <boxGeometry args={[0.32, 0.14, 0.03]} />
-          <meshStandardMaterial color="#E11D48" metalness={0.5} roughness={0.35} />
-        </mesh>
-        {[-0.85, 0, 0.85].map((sz, i) => (
-          <group key={i} position={[1.1, 0, sz]}>
-            <mesh position={[0, 0.7, 0]} castShadow>
-              <cylinderGeometry args={[0.19, 0.17, 0.07, 14]} />
-              <meshStandardMaterial color="#C86336" roughness={0.8} />
-            </mesh>
-            <mesh position={[0, 0.35, 0]}>
-              <cylinderGeometry args={[0.025, 0.025, 0.68, 8]} />
-              <meshStandardMaterial color="#1B1F27" metalness={0.75} roughness={0.35} />
-            </mesh>
-            <mesh position={[0, 0.02, 0]}>
-              <cylinderGeometry args={[0.18, 0.18, 0.03, 12]} />
-              <meshStandardMaterial color="#1B1F27" metalness={0.75} roughness={0.35} />
-            </mesh>
-          </group>
-        ))}
+      {/* SNOOKER TABLE BETWEEN BU1 & BU2 */}
+      <group
+        onClick={(e) => {
+          if (e.delta > 10) return;
+          e.stopPropagation();
+          onSelectObject?.('snooker', [-0.6, 1.68, -4.4]);
+        }}
+      >
+        <SnookerTable position={[-0.6, 0, -4.4]} shotNonce={snookerShotNonce} />
+      </group>
+
+      {/* WATER DISPENSER NEAR BU3 AT THE EDGE OF THE RECEPTION/CIRCULATION FLOOR */}
+      <group
+        onClick={(e) => {
+          if (e.delta > 10) return;
+          e.stopPropagation();
+          onSelectObject?.('dispenser', [1.28, 1.98, 4.9]);
+        }}
+      >
+        <WaterDispenser position={[1.28, 0, 4.9]} rotation={[0, -Math.PI / 2, 0]} />
       </group>
 
       {/* Central Back-Wall X3M Ethos Graphic: "WE SPEAK AFRICA" */}
@@ -1532,16 +1860,262 @@ export function X3MOfficeScene({
   const [cameraMoveNonce, setCameraMoveNonce] = useState(0);
   const [mobileAreaMenuOpen, setMobileAreaMenuOpen] = useState(false);
   const [careerDrawerOpen, setCareerDrawerOpen] = useState(false);
-  const [encountersReady, setEncountersReady] = useState(!initialArrive);
-  const [encounterTrigger, setEncounterTrigger] = useState(0);
-  const [liveClockLabel, setLiveClockLabel] = useState<string>(`Day ${hiredGameDay} · 09:00 AM`);
+  const [activeEvent, setActiveEvent] = useState<AgencyEncounter | null>(null);
+  const [charPopupPos, setCharPopupPos] = useState<[number, number, number]>([0, 2.05, 0]);
+  const [cdWalkingActive, setCdWalkingActive] = useState(false);
+  const [ceoWalkingActive, setCeoWalkingActive] = useState(false);
+  const [ceoAnchorPos, setCeoAnchorPos] = useState<[number, number, number]>([0, 0, 0]);
+  const [tgitGatheringActive, setTgitGatheringActive] = useState(false);
+  const [buAlignmentUnit, setBuAlignmentUnit] = useState<'BU1' | 'BU2' | 'BU3' | 'BU4' | null>(null);
+  const [nearAssignedSeat, setNearAssignedSeat] = useState(!initialArrive);
+  const [seatDockAutoHidden, setSeatDockAutoHidden] = useState(false);
+  const [incomingNotification, setIncomingNotification] = useState<NotificationItemDTO | null>(null);
+  const [mealOnDesk, setMealOnDesk] = useState<'breakfast' | 'lunch_home' | 'lunch_chowdeck' | null>(null);
+  const [chowdeckArrived, setChowdeckArrived] = useState(false);
+  const [isFirstBUArrival, setIsFirstBUArrival] = useState(false);
+  const [snookerShotNonce, setSnookerShotNonce] = useState(0);
+  const [liveClockLabel, setLiveClockLabel] = useState<string>(() => {
+    const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const dayName = days[(Math.max(1, hiredGameDay) - 1) % 7];
+    return `${dayName} · 08:00 AM`;
+  });
   const [liveWalletBalance, setLiveWalletBalance] = useState<number | undefined>(walletBalance);
+  const [attributes, setAttributes] = useState<PlayerAttributes>(DEFAULT_PLAYER_ATTRIBUTES);
+  const [moveCommand, setMoveCommand] = useState<MoveCommand | null>(null);
+  const [destMarker, setDestMarker] = useState<{ pos: THREE.Vector3; active: boolean } | null>(null);
+  const [seatedState, setSeatedState] = useState<{
+    mode: 'sitting' | 'typing' | 'resting';
+    seatPos: [number, number, number];
+    seatRotY: number;
+    standPos: [number, number, number];
+  } | null>(null);
+  const [audioMuted, setAudioMuted] = useState(false);
+  const [rewardBurst, setRewardBurst] = useState<RewardBurstEvent | null>(null);
+  const [walletPulse, setWalletPulse] = useState<'credit' | 'debit' | null>(null);
+  const [wellnessModalAction, setWellnessModalAction] = useState<WellnessActionKey | null>(null);
+  const [walkLoadingProgress, setWalkLoadingProgress] = useState<number | null>(null);
+  const [walkCompleteModalOpen, setWalkCompleteModalOpen] = useState(false);
+  const [currentGameDay, setCurrentGameDay] = useState<number>(hiredGameDay);
+  const [leaveModalOpen, setLeaveModalOpen] = useState(false);
+  const [leavePromptOpen, setLeavePromptOpen] = useState(false);
+  const [promotionModalOpen, setPromotionModalOpen] = useState(false);
+  const [lifestyleOpen, setLifestyleOpen] = useState(false);
+  const [ownedLifestyleIds, setOwnedLifestyleIds] = useState<string[]>([]);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem('x3m_lifestyle_owned_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setOwnedLifestyleIds(parsed.filter((id): id is string => typeof id === 'string'));
+        }
+      }
+    } catch {
+      // Ignore malformed stored records
+    }
+  }, []);
+  const [careerHistoryOpen, setCareerHistoryOpen] = useState(false);
+  const [attendanceLogOpen, setAttendanceLogOpen] = useState(false);
+  const [attendanceRecords, setAttendanceRecords] = useState<
+    Array<{
+      dayKey: string;
+      dayName: string;
+      gameDay: number;
+      checkedInAt: string;
+      status: 'On Time' | 'Late' | 'Weekend Shift' | 'Weekend Visit';
+      recordedAtIso: string;
+    }>
+  >([]);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem('x3m_attendance_records_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setAttendanceRecords(parsed);
+        }
+      }
+    } catch {
+      // Ignore malformed stored records
+    }
+  }, []);
+  const [liveJobTitle, setLiveJobTitle] = useState<string | undefined>(jobTitle);
+  const [liveGradeLevel, setLiveGradeLevel] = useState<string | undefined>(gradeLevel);
+  const [liveSalary, setLiveSalary] = useState<number | undefined>(salary);
+  const [liveCareerHistories, setLiveCareerHistories] =
+    useState<OfficeCareerHistoryItem[]>(careerHistories);
+  const [careerEligibility, setCareerEligibility] = useState<CareerEligibilityDTO | null>(null);
+  const [eligibilityLoading, setEligibilityLoading] = useState(false);
+  const [lastLeaveCycle, setLastLeaveCycle] = useState<number>(() => {
+    if (typeof window === 'undefined') return 0;
+    return parseInt(window.localStorage.getItem('x3m_last_leave_cycle_45') || '0', 10) || 0;
+  });
+  const rewardBurstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const outdoorWalkIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const deskBreakTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const snookerFollowupTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const brainstormReminderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const brainstormMissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reviewMissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const brainstormPenalizedRef = useRef(false);
+  const reviewPenalizedRef = useRef(false);
+  const activeDryRunMetaRef = useRef<{ brand: string; sessionKind: 'presentation' | 'pitch' }>({
+    brand: 'FCMB',
+    sessionKind: 'pitch'
+  });
+  const leaveNotifiedCycleRef = useRef<number>(0);
+  const [dockContext, setDockContext] = useState<DockContextKey | null>(null);
+  const [dockReaction, setDockReaction] = useState<string | null>(null);
+  const [activeObjectPopup, setActiveObjectPopup] = useState<{
+    key: InteractiveObjectKey;
+    pos: [number, number, number];
+  } | null>(null);
+  const [activeProp, setActiveProp] = useState<
+    'water' | 'coffee' | 'snooker' | 'phone' | 'eating' | 'chowdeck_bag' | null
+  >(null);
+  const [colleagueSpeech, setColleagueSpeech] = useState<{
+    npc: ColleagueNPCConfig;
+    turns: DialogueTurn[];
+    step: number;
+    showReturnToSeat?: boolean;
+    isBuAlignmentHuddle?: boolean;
+  } | null>(null);
+  const [passingGreeting, setPassingGreeting] = useState<{
+    npcId: string;
+    playerLine: string;
+    npcLine: string;
+  } | null>(null);
+  const [showMoveTip, setShowMoveTip] = useState(false);
+  const [moveTipText, setMoveTipText] = useState(
+    'Tap any floor spot, desk, or area to walk there — or steer with the joystick & arrow keys.'
+  );
+  const [followPlayer, setFollowPlayer] = useState(false);
 
+  const assignedDesk = useMemo(() => getAssignedDeskInfo(unitCode), [unitCode]);
   const controlsRef = useRef<any>(null);
   const doorOpenRef = useRef(0);
   const enteredBuildingRef = useRef(false);
   const shouldWalkInRef = useRef(initialArrive);
   const mobileAreaMenuRef = useRef<HTMLDivElement>(null);
+  const playerPosRef = useRef(new THREE.Vector3(3.0, 0, -4.6));
+  const joystickRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const moveSeqRef = useRef(0);
+  const pendingZoneRef = useRef<OfficeZoneKey | null>(null);
+  const pendingActionRef = useRef<string | null>(null);
+  const firstBUArrivalDoneRef = useRef(false);
+  const colleagueSpeechRef = useRef(false);
+  const npcProximityCooldownRef = useRef<Record<string, number>>({});
+  const weekendNpcCooldownUntilRef = useRef<Record<string, number>>({});
+  const weekendFirstPassTriggeredRef = useRef<boolean>(false);
+  const moveTipShownRef = useRef(false);
+  const moveTipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const dockReactionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const actionPropTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const passingGreetingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cdWalkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const ceoWalkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tgitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const buAlignmentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seatDockHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const chowdeckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const chowdeckDeferCountRef = useRef<number>(0);
+  const nearAssignedSeatRef = useRef(!initialArrive);
+  const gameClockRef = useRef<{
+    dayKey: string;
+    dayName: string;
+    hour: number;
+    minute: number;
+    isWeekend: boolean;
+  }>({
+    dayKey: `Day ${hiredGameDay}`,
+    dayName: 'Wednesday',
+    hour: 8,
+    minute: 0,
+    isWeekend: false
+  });
+  const [clockReady, setClockReady] = useState(!hasEmployeeRecord);
+  const [isAfterHours, setIsAfterHours] = useState(false);
+  const isAfterHoursRef = useRef(false);
+  const outOfOfficeNotifiedDaysRef = useRef<Set<string>>(new Set());
+  const lastWalkInDayRef = useRef<string | null>(
+    typeof window !== 'undefined' ? window.localStorage.getItem('x3m_last_walkin_day') : null
+  );
+  const overdueLeaveWarnedCycleRef = useRef<number>(0);
+  const [weekendStatus, setWeekendStatus] = useState<WeekendWorkStatus>('none');
+  const [weekendChillAvailable, setWeekendChillAvailable] = useState(false);
+  const [weekendDayName, setWeekendDayName] = useState<string>('Saturday');
+  const [weekendDayKey, setWeekendDayKey] = useState<string>('');
+  const weekendMissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [briefsModalOpen, setBriefsModalOpen] = useState(false);
+  const [pendingBriefs, setPendingBriefs] = useState<SystemBriefItem[]>(() =>
+    buildDefaultPendingBriefs(assignedDesk.unitCode, trackName)
+  );
+  const weekendStatusRef = useRef<WeekendWorkStatus>('none');
+  const weekendPromptedDaysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    weekendStatusRef.current = weekendStatus;
+  }, [weekendStatus]);
+  useEffect(() => {
+    return () => {
+      if (weekendMissTimerRef.current) {
+        clearTimeout(weekendMissTimerRef.current);
+        weekendMissTimerRef.current = null;
+      }
+    };
+  }, []);
+  const dwellSinceRef = useRef<number>(Date.now());
+  const firedEventsRef = useRef<Set<string>>(new Set());
+  const eventCooldownUntilRef = useRef<Record<string, number>>({});
+  const nextRandomEventAtRef = useRef<number>(Date.now() + 60000);
+  const activeEventRef = useRef<AgencyEncounter | null>(null);
+  const dockContextRef = useRef<DockContextKey | null>(null);
+
+  useEffect(() => {
+    activeEventRef.current = activeEvent;
+  }, [activeEvent]);
+
+  useEffect(() => {
+    dockContextRef.current = dockContext;
+  }, [dockContext]);
+
+  useEffect(() => {
+    return () => {
+      if (moveTipTimerRef.current) clearTimeout(moveTipTimerRef.current);
+      if (dockReactionTimerRef.current) clearTimeout(dockReactionTimerRef.current);
+      if (actionPropTimerRef.current) clearTimeout(actionPropTimerRef.current);
+      if (passingGreetingTimerRef.current) clearTimeout(passingGreetingTimerRef.current);
+      if (cdWalkTimerRef.current) clearTimeout(cdWalkTimerRef.current);
+      if (ceoWalkTimerRef.current) clearTimeout(ceoWalkTimerRef.current);
+      if (tgitTimerRef.current) clearTimeout(tgitTimerRef.current);
+      if (buAlignmentTimerRef.current) clearTimeout(buAlignmentTimerRef.current);
+      if (seatDockHideTimerRef.current) clearTimeout(seatDockHideTimerRef.current);
+      if (mealTimerRef.current) clearTimeout(mealTimerRef.current);
+      if (chowdeckTimerRef.current) clearTimeout(chowdeckTimerRef.current);
+      if (rewardBurstTimerRef.current) clearTimeout(rewardBurstTimerRef.current);
+      if (outdoorWalkIntervalRef.current) clearInterval(outdoorWalkIntervalRef.current);
+      if (deskBreakTimerRef.current) clearTimeout(deskBreakTimerRef.current);
+      if (brainstormReminderTimerRef.current) clearTimeout(brainstormReminderTimerRef.current);
+      if (brainstormMissTimerRef.current) clearTimeout(brainstormMissTimerRef.current);
+      if (reviewMissTimerRef.current) clearTimeout(reviewMissTimerRef.current);
+      snookerFollowupTimersRef.current.forEach((t) => clearTimeout(t));
+    };
+  }, []);
+
+  // Sync mute state + add subtle tactile game click sound on interactive button clicks in /office
+  useEffect(() => {
+    setAudioMuted(agencySound.isMuted());
+    const onGlobalClick = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a[href]')) {
+        agencySound.playClick();
+      }
+    };
+    document.addEventListener('click', onGlobalClick, { capture: true });
+    return () => document.removeEventListener('click', onGlobalClick, { capture: true });
+  }, []);
 
   useEffect(() => {
     if (!mobileAreaMenuOpen) return;
@@ -1563,20 +2137,363 @@ export function X3MOfficeScene({
   }, [shouldWalkIn]);
 
   useEffect(() => {
+    colleagueSpeechRef.current = Boolean(colleagueSpeech);
+  }, [colleagueSpeech]);
+
+  useEffect(() => {
     setMounted(true);
   }, []);
 
-  // Sync authoritative server clock + wallet gently on mount when connected player record exists
+  const pushAgencyNotification = useCallback(
+    (input: {
+      type: 'SYSTEM' | 'HR_NOTICE';
+      title: string;
+      message: string;
+      payload?: QueryLetterPayload | null;
+    }) => {
+      const fallbackDto: NotificationItemDTO = {
+        id: `fallback-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: input.type,
+        title: input.title,
+        message: input.message,
+        payload: input.payload ?? null,
+        isRead: false,
+        readAt: null,
+        createdAt: new Date().toISOString()
+      };
+
+      if (!hasEmployeeRecord) {
+        setIncomingNotification(fallbackDto);
+        return;
+      }
+
+      fetch('/api/notifications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input)
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          setIncomingNotification(data?.notification ?? fallbackDto);
+        })
+        .catch(() => {
+          setIncomingNotification(fallbackDto);
+        });
+    },
+    [hasEmployeeRecord]
+  );
+
+  const applyWalletEvent = useCallback(
+    (
+      eventType:
+        | 'bu_brainstorm'
+        | 'bu_alignment_attend'
+        | 'bu_alignment_miss'
+        | 'tgit_attend'
+        | 'tgit_miss'
+        | 'weekend_work_agree'
+        | 'weekend_work_refuse'
+        | 'weekend_work_miss'
+        | 'bu_brainstorm_miss'
+        | 'work_review_miss',
+      delta: number
+    ) => {
+      setLiveWalletBalance((prev) => Math.max(0, (prev ?? 50000) + delta));
+      if (delta > 0) {
+        agencySound.playReward();
+        const labelMap: Record<string, string> = {
+          bu_brainstorm: 'Brainstorm Bonus',
+          bu_alignment_attend: 'Alignment Bonus',
+          tgit_attend: 'TGIT Bonus',
+          weekend_work_agree: 'Weekend Shift Bonus'
+        };
+        setRewardBurst({
+          id: Date.now(),
+          amount: delta,
+          label: labelMap[eventType] || 'Agency Reward'
+        });
+        setWalletPulse('credit');
+        if (rewardBurstTimerRef.current) clearTimeout(rewardBurstTimerRef.current);
+        rewardBurstTimerRef.current = setTimeout(() => {
+          setRewardBurst(null);
+          setWalletPulse(null);
+        }, 3600);
+      } else if (delta < 0) {
+        agencySound.playPenalty();
+        const debitLabelMap: Record<string, string> = {
+          bu_alignment_miss: 'Missed BU Alignment',
+          tgit_miss: 'Missed TGIT Session',
+          weekend_work_refuse: 'Weekend Work Declined',
+          weekend_work_miss: 'Missed Weekend Work Call',
+          bu_brainstorm_miss: 'Brainstorm Skipped',
+          work_review_miss: 'Work Review Missed'
+        };
+        setRewardBurst({
+          id: Date.now(),
+          amount: delta,
+          label: debitLabelMap[eventType] || 'Wallet Deduction'
+        });
+        setWalletPulse('debit');
+        if (rewardBurstTimerRef.current) clearTimeout(rewardBurstTimerRef.current);
+        rewardBurstTimerRef.current = setTimeout(() => {
+          setRewardBurst(null);
+          setWalletPulse(null);
+        }, 3600);
+      }
+      if (!hasEmployeeRecord) return;
+      fetch('/api/wallet/reward', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          eventType,
+          idempotencyKey: `${eventType}_${hiredGameDay}_${Date.now()}`
+        })
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (typeof data?.balance === 'number') {
+            setLiveWalletBalance(data.balance);
+          }
+        })
+        .catch(() => { });
+    },
+    [hasEmployeeRecord, hiredGameDay]
+  );
+
+  // Sync authoritative server clock + wallet gently on mount and periodically for stipulated & random timing
   useEffect(() => {
     if (!hasEmployeeRecord) return;
     let active = true;
-    fetch('/api/clock/sync')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data) => {
-        if (!active || !data?.clock) return;
-        setLiveClockLabel(`${data.clock.formattedDate} · ${data.clock.formattedTime}`);
-      })
-      .catch(() => {});
+
+    const parseClockDetails = (
+      formattedDate?: string,
+      formattedTime?: string,
+      clockIsWeekend?: boolean,
+      clockHour?: number,
+      clockMinute?: number,
+      clockDayOfWeek?: string
+    ) => {
+      if (formattedDate) {
+        gameClockRef.current.dayKey = formattedDate;
+      }
+      const dayMatch = formattedDate?.match(/\((Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\)/i);
+      if (clockDayOfWeek) {
+        gameClockRef.current.dayName = clockDayOfWeek;
+      } else if (dayMatch) {
+        gameClockRef.current.dayName = dayMatch[1];
+      }
+      if (typeof clockHour === 'number' && typeof clockMinute === 'number') {
+        gameClockRef.current.hour = clockHour;
+        gameClockRef.current.minute = clockMinute;
+      } else {
+        const timeMatch = formattedTime?.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
+        if (timeMatch) {
+          let h = parseInt(timeMatch[1], 10);
+          const min = parseInt(timeMatch[2], 10);
+          const meridiem = timeMatch[3].toUpperCase();
+          if (meridiem === 'PM' && h < 12) h += 12;
+          if (meridiem === 'AM' && h === 12) h = 0;
+          gameClockRef.current.hour = h;
+          gameClockRef.current.minute = min;
+        }
+      }
+      const detectedWeekend =
+        typeof clockIsWeekend === 'boolean'
+          ? clockIsWeekend
+          : /saturday|sunday/i.test(gameClockRef.current.dayName);
+      gameClockRef.current.isWeekend = detectedWeekend;
+
+      // Official X3M working hours: 8:00 AM (480 min) to 5:30 PM (1050 min)
+      const minsInDay = gameClockRef.current.hour * 60 + gameClockRef.current.minute;
+      const outsideWorkHours = minsInDay < 8 * 60 || minsInDay >= 17 * 60 + 30;
+      isAfterHoursRef.current = outsideWorkHours;
+      setIsAfterHours(outsideWorkHours);
+
+      const dayKeyNow = gameClockRef.current.dayKey;
+      let resolvedWeekendStatus: WeekendWorkStatus = 'none';
+
+      if (detectedWeekend) {
+        setWeekendDayName(gameClockRef.current.dayName);
+        setWeekendDayKey(dayKeyNow);
+        const storageKey = `x3m_weekend_decision_${dayKeyNow}`;
+        const rollKey = `x3m_weekend_roll_${dayKeyNow}`;
+        const savedDecision =
+          typeof window !== 'undefined' ? window.localStorage.getItem(storageKey) : null;
+        let savedRoll =
+          typeof window !== 'undefined' ? window.localStorage.getItem(rollKey) : null;
+        if (!savedRoll) {
+          // Random urgent weekend work call (~45% chance per weekend day; NOT every weekend)
+          savedRoll = Math.random() < 0.45 ? 'urgent_call' : 'chill_weekend';
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem(rollKey, savedRoll);
+          }
+        }
+        if (
+          savedDecision === 'working' ||
+          savedDecision === 'out_of_office' ||
+          savedDecision === 'voluntary_weekend'
+        ) {
+          resolvedWeekendStatus = savedDecision;
+          setWeekendStatus(savedDecision);
+          setWeekendChillAvailable(savedDecision === 'out_of_office');
+        } else if (savedRoll === 'chill_weekend') {
+          resolvedWeekendStatus = 'out_of_office';
+          setWeekendStatus('out_of_office');
+          setWeekendChillAvailable(true);
+        } else if (!weekendPromptedDaysRef.current.has(dayKeyNow)) {
+          weekendPromptedDaysRef.current.add(dayKeyNow);
+          resolvedWeekendStatus = 'pending';
+          setWeekendStatus('pending');
+          setWeekendChillAvailable(false);
+          pushAgencyNotification({
+            type: 'SYSTEM',
+            title: `Weekend Work Call · ${gameClockRef.current.dayName}`,
+            message:
+              'Client request needs to go out, the lead has called for a weekend work to meet up with time.'
+          });
+        } else {
+          resolvedWeekendStatus = weekendStatusRef.current;
+        }
+      } else if (weekendStatusRef.current !== 'none') {
+        resolvedWeekendStatus = 'none';
+        setWeekendStatus('none');
+        setWeekendChillAvailable(false);
+      }
+
+      const effectiveOutOfOffice =
+        resolvedWeekendStatus === 'out_of_office' ||
+        (outsideWorkHours &&
+          resolvedWeekendStatus !== 'working' &&
+          resolvedWeekendStatus !== 'pending' &&
+          resolvedWeekendStatus !== 'voluntary_weekend');
+
+      if (effectiveOutOfOffice) {
+        setShouldWalkIn(false);
+        shouldWalkInRef.current = false;
+        const oooNotifKey = `ooo_${dayKeyNow}`;
+        if (!outOfOfficeNotifiedDaysRef.current.has(oooNotifKey)) {
+          outOfOfficeNotifiedDaysRef.current.add(oooNotifKey);
+          const isChillWeekend =
+            detectedWeekend &&
+            typeof window !== 'undefined' &&
+            window.localStorage.getItem(`x3m_weekend_roll_${dayKeyNow}`) === 'chill_weekend';
+          pushAgencyNotification({
+            type: 'SYSTEM',
+            title: isChillWeekend
+              ? `It's the Weekend · ${gameClockRef.current.dayName}`
+              : 'Out of Office · Closed for the Day',
+            message: isChillWeekend
+              ? `No urgent client call today. Enjoy your ${gameClockRef.current.dayName} — or tap "Go to the office" anytime to come in on your own terms.`
+              : resolvedWeekendStatus === 'out_of_office'
+                ? `You declined weekend work for ${gameClockRef.current.dayName}. Your character is out of the office resting — you can still attend to pending briefs.`
+                : 'Official X3M Ideas working hours are 8:00 AM – 5:30 PM. Your character is out of the office until 8:00 AM — you can still attend to pending briefs.'
+          });
+        }
+      } else if (
+        resolvedWeekendStatus !== 'voluntary_weekend' &&
+        (!detectedWeekend || resolvedWeekendStatus === 'working')
+      ) {
+        // Resuming a new work day (8:00 AM – 5:30 PM): walk in from outside through Reception & trigger welcome conversation
+        if (dayKeyNow && lastWalkInDayRef.current !== dayKeyNow) {
+          lastWalkInDayRef.current = dayKeyNow;
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem('x3m_last_walkin_day', dayKeyNow);
+          }
+          if (!shouldWalkInRef.current) {
+            firedEventsRef.current.delete('welcome_reception');
+            enteredBuildingRef.current = false;
+            firstBUArrivalDoneRef.current = false;
+            setIsFirstBUArrival(false);
+            setSeatedState(null);
+            setActiveProp(null);
+            setPreset('entrance');
+            setWalkKey((k) => k + 1);
+            shouldWalkInRef.current = true;
+            setShouldWalkIn(true);
+          }
+        }
+      }
+    };
+
+    const syncClock = () => {
+      fetch('/api/clock/sync')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!active) return;
+          if (!data?.clock) {
+            setClockReady(true);
+            return;
+          }
+          const cleanDayName =
+            data.clock.dayOfWeek ||
+            String(data.clock.formattedDate || '')
+              .replace(/^Day\s+\d+\s*/i, '')
+              .replace(/[()]/g, '')
+              .trim() ||
+            'Monday';
+          setLiveClockLabel(`${cleanDayName} · ${data.clock.formattedTime}`);
+          if (Array.isArray(data.payrollPayouts) && data.payrollPayouts.length > 0) {
+            const latestPayout = data.payrollPayouts[data.payrollPayouts.length - 1];
+            if (typeof latestPayout?.newBalance === 'number') {
+              setLiveWalletBalance(latestPayout.newBalance);
+            }
+            agencySound.playReward();
+            setRewardBurst({
+              id: Date.now(),
+              amount: latestPayout.amount,
+              label: `Month ${latestPayout.month} Salary Credited!`
+            });
+            if (rewardBurstTimerRef.current) clearTimeout(rewardBurstTimerRef.current);
+            rewardBurstTimerRef.current = setTimeout(() => {
+              setRewardBurst(null);
+            }, 4000);
+            pushAgencyNotification({
+              type: 'SYSTEM',
+              title: `Monthly Salary Credited · Month ${latestPayout.month}`,
+              message: `Your monthly salary of ₦${Number(latestPayout.amount).toLocaleString()} has been paid into your wallet.`
+            });
+          }
+          if (typeof data.clock.currentDay === 'number') {
+            const gDay = data.clock.currentDay;
+            setCurrentGameDay(gDay);
+            const cycle = Math.floor(gDay / 45);
+            const savedCycle =
+              typeof window !== 'undefined'
+                ? parseInt(window.localStorage.getItem('x3m_last_leave_cycle_45') || '0', 10) || 0
+                : 0;
+            const deferredCycle =
+              typeof window !== 'undefined'
+                ? parseInt(window.localStorage.getItem('x3m_leave_deferred_cycle_45') || '0', 10) || 0
+                : 0;
+            if (cycle >= 1 && cycle > savedCycle && leaveNotifiedCycleRef.current < cycle) {
+              leaveNotifiedCycleRef.current = cycle;
+              pushAgencyNotification({
+                type: 'SYSTEM',
+                title: '45-Day Leave Window Open',
+                message: `You have completed 45 game days at X3M Ideas (Day ${gDay}) and are eligible to apply for 2, 5, or 7 days of paid leave.`
+              });
+              if (deferredCycle < cycle) {
+                setLeavePromptOpen(true);
+              }
+            }
+          }
+          parseClockDetails(
+            data.clock.formattedDate,
+            data.clock.formattedTime,
+            data.clock.isWeekend,
+            data.clock.currentHour,
+            data.clock.currentMinute,
+            data.clock.dayOfWeek
+          );
+          setClockReady(true);
+        })
+        .catch(() => {
+          if (active) setClockReady(true);
+        });
+    };
+
+    syncClock();
+    const clockInterval = setInterval(syncClock, 20000);
 
     fetch('/api/wallet')
       .then((r) => (r.ok ? r.json() : null))
@@ -1584,34 +2501,2200 @@ export function X3MOfficeScene({
         if (!active || typeof data?.wallet?.balance !== 'number') return;
         setLiveWalletBalance(data.wallet.balance);
       })
-      .catch(() => {});
+      .catch(() => { });
 
     return () => {
       active = false;
+      clearInterval(clockInterval);
     };
-  }, [hasEmployeeRecord]);
+  }, [hasEmployeeRecord, pushAgencyNotification]);
 
-  // Choreography during arrival walk-in: Compound Gate -> Reception -> Overview / BU
-  const handleWalkProgress = useCallback((pos: THREE.Vector3, doorOpen: number, isWalking: boolean) => {
-    doorOpenRef.current = doorOpen;
-    if (isWalking && shouldWalkInRef.current && !enteredBuildingRef.current && pos.x > -10.8) {
-      enteredBuildingRef.current = true;
-      setPreset('overview');
+  const adjustAttributes = useCallback((delta: Partial<PlayerAttributes>) => {
+    setAttributes((prev) => ({
+      energy: Math.max(0, Math.min(100, prev.energy + (delta.energy ?? 0))),
+      creativity: Math.max(0, Math.min(100, prev.creativity + (delta.creativity ?? 0))),
+      criticalThinking: Math.max(
+        0,
+        Math.min(100, prev.criticalThinking + (delta.criticalThinking ?? 0))
+      ),
+      communication: Math.max(0, Math.min(100, prev.communication + (delta.communication ?? 0))),
+      mentalHealth: Math.max(0, Math.min(100, prev.mentalHealth + (delta.mentalHealth ?? 0)))
+    }));
+  }, []);
+
+  const showTimedReaction = useCallback((msg: string, durationMs = 3800) => {
+    setDockReaction(msg);
+    if (dockReactionTimerRef.current) clearTimeout(dockReactionTimerRef.current);
+    dockReactionTimerRef.current = setTimeout(() => {
+      setDockReaction(null);
+    }, durationMs);
+  }, []);
+
+  const dismissOtherPopups = useCallback(
+    (
+      keep?:
+        | 'event'
+        | 'object'
+        | 'speech'
+        | 'preserve_speech'
+        | 'dock'
+        | 'career'
+        | 'briefs'
+        | 'weekend'
+        | 'wellness'
+        | 'walk_complete'
+        | 'leave'
+        | 'leave_prompt'
+        | 'promotion'
+        | 'lifestyle'
+    ) => {
+      if (keep !== 'event') setActiveEvent(null);
+      if (keep !== 'object') setActiveObjectPopup(null);
+      if (keep !== 'speech' && keep !== 'preserve_speech') {
+        setColleagueSpeech(null);
+        setBuAlignmentUnit(null);
+      }
+      if (keep !== 'dock') setDockContext(null);
+      if (keep !== 'career') setCareerDrawerOpen(false);
+      if (keep !== 'briefs') setBriefsModalOpen(false);
+      if (keep !== 'wellness') setWellnessModalAction(null);
+      if (keep !== 'walk_complete') setWalkCompleteModalOpen(false);
+      if (keep !== 'leave') setLeaveModalOpen(false);
+      if (keep !== 'leave_prompt') setLeavePromptOpen(false);
+      if (keep !== 'promotion') setPromotionModalOpen(false);
+      if (keep !== 'lifestyle') setLifestyleOpen(false);
+      setShowMoveTip(false);
+      setMobileAreaMenuOpen(false);
+    },
+    []
+  );
+
+  // Enforce strict modal mutual exclusion whenever Weekend Work Modal or Colleague Speech Box opens
+  useEffect(() => {
+    if (weekendStatus === 'pending') {
+      dismissOtherPopups('weekend');
     }
+  }, [weekendStatus, dismissOtherPopups]);
+
+  useEffect(() => {
+    if (colleagueSpeech) {
+      dismissOtherPopups('speech');
+    }
+  }, [colleagueSpeech, dismissOtherPopups]);
+
+  // Helper to show an event anchored cleanly above the player's head without blocking character view
+  const presentEvent = useCallback(
+    (evt: AgencyEncounter) => {
+      dismissOtherPopups('event');
+      if (isCharacterAnchoredEvent(evt.id)) {
+        setCharPopupPos([
+          playerPosRef.current.x,
+          playerPosRef.current.y + 2.35,
+          playerPosRef.current.z
+        ]);
+      }
+      setActiveEvent(evt);
+    },
+    [dismissOtherPopups]
+  );
+
+  const finishBuAlignmentHuddle = useCallback(() => {
+    if (buAlignmentTimerRef.current) {
+      clearTimeout(buAlignmentTimerRef.current);
+      buAlignmentTimerRef.current = null;
+    }
+    setBuAlignmentUnit(null);
+    setColleagueSpeech(null);
+    presentEvent(GET_BACK_TO_WORK_EVENT);
+  }, [presentEvent]);
+
+  // Stipulated (Per-Day) + Continuous Spread-Out Random Office Event Director
+  useEffect(() => {
+    const scheduler = setInterval(() => {
+      const { dayKey, dayName, hour, minute, isWeekend } = gameClockRef.current;
+
+      // While out of office or visiting on a voluntary chill weekend, pause all typical in-office events
+      if (
+        weekendStatusRef.current === 'out_of_office' ||
+        weekendStatusRef.current === 'pending' ||
+        weekendStatusRef.current === 'voluntary_weekend' ||
+        (isAfterHoursRef.current && weekendStatusRef.current !== 'working')
+      ) {
+        return;
+      }
+
+      // Stipulated 9:45 AM BU Alignment Notification Reminder (weekdays only)
+      const alignRemKey = `${dayKey}_bu_alignment_reminder`;
+      if (!isWeekend && hour === 9 && minute >= 45 && !firedEventsRef.current.has(alignRemKey)) {
+        firedEventsRef.current.add(alignRemKey);
+        pushAgencyNotification({
+          type: 'SYSTEM',
+          title: 'BU Alignment Reminder · 10:00 AM',
+          message: `Heads up! Your ${assignedDesk.unitCode} morning alignment session starts in 15 minutes at 10:00 AM (+₦5,000 attend / -₦5,000 miss).`
+        });
+      }
+
+      // Stipulated Thursday 4:15 PM TGIT Notification Reminder (every Thursday)
+      const tgitRemKey = `${dayKey}_tgit_reminder`;
+      if (
+        dayName.toLowerCase() === 'thursday' &&
+        hour === 16 &&
+        minute >= 15 &&
+        !firedEventsRef.current.has(tgitRemKey)
+      ) {
+        firedEventsRef.current.add(tgitRemKey);
+        pushAgencyNotification({
+          type: 'SYSTEM',
+          title: 'TGIT Reminder · 4:30 PM',
+          message:
+            "Thank God It's Thursday! Everyone gathers at the center of the office at 4:30 PM — don't miss it!"
+        });
+      }
+
+      if (
+        shouldWalkInRef.current ||
+        activeEventRef.current ||
+        colleagueSpeechRef.current ||
+        dockContextRef.current
+      ) {
+        return;
+      }
+
+      const now = Date.now();
+
+      // Stipulated 10:00 AM BU Morning Alignment ("Brainstorming session is on now") + Inbox log (weekdays only)
+      const alignKey = `${dayKey}_bu_alignment`;
+      if (!isWeekend && hour === 10 && !firedEventsRef.current.has(alignKey)) {
+        firedEventsRef.current.add(alignKey);
+        pushAgencyNotification({
+          type: 'SYSTEM',
+          title: 'Morning Alignment · Brainstorming session is on now',
+          message: `Your ${assignedDesk.unitCode} 10:00 AM alignment & brainstorming session is live now. Join to earn +₦5,000.`
+        });
+        presentEvent(BU_ALIGNMENT_EVENT);
+        nextRandomEventAtRef.current = now + 75000 + Math.random() * 40000;
+        return;
+      }
+
+      // Stipulated 1:00 PM - 2:00 PM Lunch Time (every day, floats above character)
+      const lunchKey = `${dayKey}_lunch_time`;
+      if (hour === 13 && !firedEventsRef.current.has(lunchKey)) {
+        firedEventsRef.current.add(lunchKey);
+        presentEvent(LUNCH_TIME_EVENT);
+        nextRandomEventAtRef.current = now + 75000 + Math.random() * 40000;
+        return;
+      }
+
+      // Stipulated Thursday 4:30 PM TGIT + Inbox log
+      const tgitKey = `${dayKey}_tgit_thursday`;
+      if (
+        dayName.toLowerCase() === 'thursday' &&
+        hour === 16 &&
+        minute >= 30 &&
+        !firedEventsRef.current.has(tgitKey)
+      ) {
+        firedEventsRef.current.add(tgitKey);
+        pushAgencyNotification({
+          type: 'SYSTEM',
+          title: "TGIT Is Live · Thank God It's Thursday!",
+          message:
+            'The whole X3M team is gathering at the center of the office right now (+₦5,000 attend / -₦5,000 miss).'
+        });
+        presentEvent(TGIT_EVENT);
+        nextRandomEventAtRef.current = now + 80000 + Math.random() * 40000;
+        return;
+      }
+
+      // Global spacing window (90–150s minimum quiet stretch between any two random events)
+      if (now < nextRandomEventAtRef.current) return;
+
+      // Layer 1: Continuous Office Loop Eligibility (minimum 20+ minute per-event cooldowns — never one-shot)
+      const isOffCooldown = (id: string) => (eventCooldownUntilRef.current[id] ?? 0) <= now;
+      const dwellSeconds = (now - dwellSinceRef.current) / 1000;
+      const distToDesk = Math.hypot(
+        playerPosRef.current.x - assignedDesk.deskPos[0],
+        playerPosRef.current.z - assignedDesk.deskPos[2]
+      );
+      const isInsideBuilding = playerPosRef.current.x > -11.5;
+
+      const weightedPool: Array<{
+        event: AgencyEncounter;
+        weight: number;
+        minCooldownMin: number;
+        jitterMin: number;
+      }> = [];
+
+      if (dwellSeconds >= 60 && isOffCooldown('lead_alignment_chat')) {
+        weightedPool.push({ event: LEAD_ALIGNMENT_CHAT_EVENT, weight: 22, minCooldownMin: 20, jitterMin: 10 });
+      }
+      if (dwellSeconds >= 60 && isOffCooldown('work_review_lead')) {
+        weightedPool.push({ event: WORK_REVIEW_LEAD_EVENT, weight: 22, minCooldownMin: 20, jitterMin: 10 });
+      }
+      if (isOffCooldown('bu_brainstorm')) {
+        weightedPool.push({ event: BU_BRAINSTORM_EVENT, weight: 18, minCooldownMin: 20, jitterMin: 12 });
+      }
+      if (isOffCooldown('dry_run_cd')) {
+        const dryRunBundle = createDryRunEvent();
+        activeDryRunMetaRef.current = {
+          brand: dryRunBundle.brand,
+          sessionKind: dryRunBundle.sessionKind
+        };
+        weightedPool.push({ event: dryRunBundle.event, weight: 16, minCooldownMin: 20, jitterMin: 12 });
+      }
+      if (isInsideBuilding && distToDesk <= 5.5 && isOffCooldown('cd_passing')) {
+        weightedPool.push({ event: CD_PASSING_EVENT, weight: 14, minCooldownMin: 22, jitterMin: 12 });
+      }
+      // Breakfast only starts from 9:00 AM (working day starts at 8:00 AM)
+      if (hour >= 9 && hour < 12 && isOffCooldown('breakfast_choice')) {
+        weightedPool.push({ event: BREAKFAST_EVENT, weight: 14, minCooldownMin: 25, jitterMin: 15 });
+      }
+      // Steve Babaeko (CEO) appears strictly ONCE per in-game day, walking across any part of the office
+      const ceoDayKey = `${dayKey}_ceo_walkby`;
+      if (!firedEventsRef.current.has(ceoDayKey)) {
+        weightedPool.push({ event: CEO_WALKBY_EVENT, weight: 5, minCooldownMin: 35, jitterMin: 15 });
+      }
+
+      if (weightedPool.length === 0) return;
+
+      // Layer 2: Stochastic Roll (35% chance to fire; 65% chance to keep a natural quiet stretch)
+      if (Math.random() > 0.35) {
+        nextRandomEventAtRef.current = now + 25000 + Math.random() * 25000;
+        return;
+      }
+
+      // Layer 3: Weighted Roulette Selection
+      const totalWeight = weightedPool.reduce((sum, item) => sum + item.weight, 0);
+      let roll = Math.random() * totalWeight;
+      let picked = weightedPool[0];
+      for (const item of weightedPool) {
+        roll -= item.weight;
+        if (roll <= 0) {
+          picked = item;
+          break;
+        }
+      }
+
+      const chosen = picked.event;
+      const perEventCooldownMs =
+        (picked.minCooldownMin + Math.random() * picked.jitterMin) * 60 * 1000;
+      eventCooldownUntilRef.current[chosen.id] = now + perEventCooldownMs;
+      nextRandomEventAtRef.current = now + 90000 + Math.random() * 60000;
+
+      if (chosen.id === 'cd_passing') {
+        setCdWalkingActive(true);
+        if (cdWalkTimerRef.current) clearTimeout(cdWalkTimerRef.current);
+        cdWalkTimerRef.current = setTimeout(() => setCdWalkingActive(false), 9500);
+        presentEvent(chosen);
+      } else if (chosen.id === 'ceo_walkby') {
+        // Strictly once per in-game day; can stroll across any part of the office OR near the player
+        firedEventsRef.current.add(ceoDayKey);
+        const officeWalkAnchors: [number, number, number][] = [
+          [-5.5, 0, 3.6], // Reception corridor
+          [-0.6, 0, -1.8], // Central hub / snooker aisle
+          [-6.6, 0, -2.6], // BU1 wing
+          [5.4, 0, -2.6], // BU2 wing
+          [5.4, 0, 1.8] // BU3 wing
+        ];
+        const passNearPlayer = Math.random() < 0.5;
+        const chosenAnchor: [number, number, number] = passNearPlayer
+          ? [playerPosRef.current.x, playerPosRef.current.y, playerPosRef.current.z]
+          : officeWalkAnchors[Math.floor(Math.random() * officeWalkAnchors.length)];
+
+        setCeoAnchorPos(chosenAnchor);
+        setCeoWalkingActive(true);
+        if (ceoWalkTimerRef.current) clearTimeout(ceoWalkTimerRef.current);
+        ceoWalkTimerRef.current = setTimeout(() => setCeoWalkingActive(false), 9500);
+
+        const distToCeo = Math.hypot(
+          playerPosRef.current.x - chosenAnchor[0],
+          playerPosRef.current.z - chosenAnchor[2]
+        );
+        if (distToCeo <= 4.5) {
+          presentEvent(chosen);
+        } else {
+          showTimedReaction('Steve Babaeko (CEO) is strolling across the studio floor.', 4500);
+        }
+      } else {
+        if (chosen.id === 'bu_brainstorm') {
+          brainstormPenalizedRef.current = false;
+          pushAgencyNotification({
+            type: 'SYSTEM',
+            title: `${assignedDesk.unitCode} Brainstorm Session`,
+            message: `Your Business Unit (${assignedDesk.unitCode}) just called for a campaign brainstorm (+₦5,000 bonus).`
+          });
+          // 3-minute reminder notification (both pop-up and Email Inbox) if player hasn't joined yet
+          if (brainstormReminderTimerRef.current) clearTimeout(brainstormReminderTimerRef.current);
+          brainstormReminderTimerRef.current = setTimeout(() => {
+            pushAgencyNotification({
+              type: 'SYSTEM',
+              title: `Brainstorm Reminder · ${assignedDesk.unitCode}`,
+              message: `3-minute reminder: Your ${assignedDesk.unitCode} brainstorm session is live now — jump in to pitch and earn +₦5,000.`
+            });
+            presentEvent(BU_BRAINSTORM_REMINDER_EVENT);
+          }, 180000);
+          // 5-minute miss window: deduct -₦5,000 if player neither joins from popup nor inbox within 5 mins
+          if (brainstormMissTimerRef.current) clearTimeout(brainstormMissTimerRef.current);
+          brainstormMissTimerRef.current = setTimeout(() => {
+            if (!brainstormPenalizedRef.current) {
+              brainstormPenalizedRef.current = true;
+              applyWalletEvent('bu_brainstorm_miss', -5000);
+              showTimedReaction('You missed the 5-minute brainstorm window (-₦5,000 deducted).', 4800);
+            }
+          }, 300000);
+        } else if (chosen.id === 'work_review_lead') {
+          reviewPenalizedRef.current = false;
+          const lead = resolveLeadForPlayer(jobTitle, assignedDesk.unitCode);
+          pushAgencyNotification({
+            type: 'SYSTEM',
+            title: `Work Review · ${lead.name}`,
+            message: `${lead.name} (${lead.role}) is ready to review your latest work.`
+          });
+          // 5-minute miss window: deduct -₦5,000 if player neither goes for review from popup nor inbox within 5 mins
+          if (reviewMissTimerRef.current) clearTimeout(reviewMissTimerRef.current);
+          reviewMissTimerRef.current = setTimeout(() => {
+            if (!reviewPenalizedRef.current) {
+              reviewPenalizedRef.current = true;
+              applyWalletEvent('work_review_miss', -5000);
+              showTimedReaction('You missed the 5-minute work review window (-₦5,000 deducted).', 4800);
+            }
+          }, 300000);
+        } else if (chosen.id === 'dry_run_cd') {
+          const meta = activeDryRunMetaRef.current;
+          pushAgencyNotification({
+            type: 'SYSTEM',
+            title: `Shola CD · ${meta.brand} ${meta.sessionKind === 'pitch' ? 'Pitch' : 'Presentation'} Dry Run`,
+            message: `Shola CD called for a ${meta.brand} ${meta.sessionKind} dry run with your ${assignedDesk.unitCode} team.`
+          });
+        }
+        presentEvent(chosen);
+      }
+    }, 6000);
+
+    return () => clearInterval(scheduler);
+  }, [assignedDesk.deskPos, assignedDesk.unitCode, jobTitle, presentEvent, pushAgencyNotification, showTimedReaction]);
+
+  // Choreography during arrival walk-in + live seat proximity + 20-min spaced dynamic NPC passing exchanges
+  const handleWalkProgress = useCallback(
+    (pos: THREE.Vector3, doorOpen: number, isWalking: boolean) => {
+      doorOpenRef.current = doorOpen;
+      if (isWalking) {
+        dwellSinceRef.current = Date.now();
+      }
+
+      // Live close-radius check for statutory floating seat icons ("Sit down", "Get to work", "Gist")
+      const distToDeskOrSeat = Math.min(
+        Math.hypot(pos.x - assignedDesk.deskPos[0], pos.z - assignedDesk.deskPos[2]),
+        Math.hypot(pos.x - assignedDesk.seatPos[0], pos.z - assignedDesk.seatPos[2])
+      );
+      const isNearSeat = !shouldWalkInRef.current && distToDeskOrSeat <= 2.85;
+      if (isNearSeat !== nearAssignedSeatRef.current) {
+        nearAssignedSeatRef.current = isNearSeat;
+        setNearAssignedSeat(isNearSeat);
+        if (!isNearSeat) {
+          setIsFirstBUArrival(false);
+          setSeatDockAutoHidden(false);
+          if (seatDockHideTimerRef.current) clearTimeout(seatDockHideTimerRef.current);
+        }
+      }
+
+      if (isWalking && shouldWalkInRef.current && !enteredBuildingRef.current && pos.x > -10.8) {
+        enteredBuildingRef.current = true;
+        setPreset('overview');
+        if (
+          weekendStatusRef.current !== 'voluntary_weekend' &&
+          !firedEventsRef.current.has('welcome_reception')
+        ) {
+          firedEventsRef.current.add('welcome_reception');
+          setActiveEvent(WELCOME_RECEPTION_EVENT);
+        }
+      }
+
+      // While walking past an NPC, only greet/chat occasionally (20 min cooldown on weekdays; randomized roll + backoff on voluntary weekends)
+      if (!shouldWalkInRef.current && !colleagueSpeechRef.current && isWalking) {
+        const now = Date.now();
+        const isVoluntaryWeekend = weekendStatusRef.current === 'voluntary_weekend';
+        const TWENTY_MIN_MS = 20 * 60 * 1000;
+        const visibleColleagues = isVoluntaryWeekend
+          ? [BU_COLLEAGUES.BU1, BU_COLLEAGUES.BU2]
+          : Object.values(BU_COLLEAGUES);
+        for (const npc of visibleColleagues) {
+          const dist = Math.hypot(pos.x - npc.position[0], pos.z - npc.position[2]);
+          if (dist > 2.0) continue;
+          if (isVoluntaryWeekend) {
+            const cooldownUntil = weekendNpcCooldownUntilRef.current[npc.id] ?? 0;
+            if (now < cooldownUntil) continue;
+            // Always trigger a random weekend conversation on the very first walk-past of any NPC;
+            // apply probabilistic gating on subsequent passes.
+            if (!weekendFirstPassTriggeredRef.current) {
+              weekendFirstPassTriggeredRef.current = true;
+            } else if (!shouldTriggerWeekendNpcChat('pass')) {
+              // Skip this pass quietly and back off 25s before rolling again for this NPC
+              weekendNpcCooldownUntilRef.current[npc.id] = now + 25000;
+              break;
+            }
+            weekendNpcCooldownUntilRef.current[npc.id] = now + TWENTY_MIN_MS;
+          } else {
+            const lastGreeted = npcProximityCooldownRef.current[npc.id] ?? 0;
+            if (now - lastGreeted < TWENTY_MIN_MS) continue;
+            npcProximityCooldownRef.current[npc.id] = now;
+          }
+          const greeting = isVoluntaryWeekend
+            ? pickRandomWeekendPassingGreeting()
+            : pickRandomPassingGreeting(npc.id);
+          setPassingGreeting({ npcId: npc.id, ...greeting });
+          if (passingGreetingTimerRef.current) clearTimeout(passingGreetingTimerRef.current);
+          passingGreetingTimerRef.current = setTimeout(() => {
+            setPassingGreeting(null);
+          }, isVoluntaryWeekend ? 6000 : 3000);
+          break;
+        }
+      }
+    },
+    [assignedDesk.deskPos]
+  );
+
+  const handleFirstMove = useCallback(() => {
+    if (moveTipShownRef.current) return;
+    moveTipShownRef.current = true;
+    setMoveTipText(
+      'Tap any floor spot, desk, or area to walk there — or steer with the joystick & arrow keys.'
+    );
+    setShowMoveTip(true);
+    if (moveTipTimerRef.current) clearTimeout(moveTipTimerRef.current);
+    moveTipTimerRef.current = setTimeout(() => {
+      setShowMoveTip(false);
+    }, 5000);
+  }, []);
+
+  // Occasionally and randomly show a brief top-screen navigation & object-interaction tip
+  useEffect(() => {
+    const TIPS = [
+      'Tip: Tap any area, object, or location to move your character there or perform an action.',
+      'Tip: Click the Water Dispenser, Snooker Table, or Reception Sofa to see quick floating actions.',
+      'Tip: Tap any floor spot — or steer with the joystick & arrow keys — to explore other Business Units.'
+    ];
+    let outerTimer: ReturnType<typeof setTimeout> | null = null;
+    let active = true;
+
+    const scheduleNextTip = () => {
+      const delayMs = 150000 + Math.floor(Math.random() * 120000); // 2.5 – 4.5 mins
+      outerTimer = setTimeout(() => {
+        if (!active) return;
+        if (!shouldWalkInRef.current && !activeEventRef.current) {
+          const picked = TIPS[Math.floor(Math.random() * TIPS.length)];
+          setMoveTipText(picked);
+          setShowMoveTip(true);
+          if (moveTipTimerRef.current) clearTimeout(moveTipTimerRef.current);
+          moveTipTimerRef.current = setTimeout(() => {
+            setShowMoveTip(false);
+          }, 5500);
+        }
+        scheduleNextTip();
+      }, delayMs);
+    };
+
+    scheduleNextTip();
+    return () => {
+      active = false;
+      if (outerTimer) clearTimeout(outerTimer);
+    };
   }, []);
 
   const handleArriveAtBU = useCallback(() => {
     shouldWalkInRef.current = false;
     setShouldWalkIn(false);
-    setEncountersReady(true);
-    setEncounterTrigger((n) => n + 1);
+    nearAssignedSeatRef.current = true;
+    setNearAssignedSeat(true);
+    setSeatDockAutoHidden(false);
+    setColleagueSpeech(null);
+    setActiveObjectPopup(null);
+    setActiveEvent(null);
+    setDockContext(null);
+    const dayKeyNow = gameClockRef.current.dayKey;
+    if (dayKeyNow) {
+      lastWalkInDayRef.current = dayKeyNow;
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('x3m_last_walkin_day', dayKeyNow);
+      }
+    }
+    const alreadyShownToday =
+      typeof window !== 'undefined' &&
+      Boolean(dayKeyNow) &&
+      window.localStorage.getItem('x3m_first_resumption_shown_day') === dayKeyNow;
+
+    if (
+      weekendStatusRef.current !== 'voluntary_weekend' &&
+      !firstBUArrivalDoneRef.current &&
+      !alreadyShownToday
+    ) {
+      firstBUArrivalDoneRef.current = true;
+      if (typeof window !== 'undefined' && dayKeyNow) {
+        window.localStorage.setItem('x3m_first_resumption_shown_day', dayKeyNow);
+      }
+      setIsFirstBUArrival(true);
+    } else {
+      firstBUArrivalDoneRef.current = true;
+      setIsFirstBUArrival(false);
+    }
   }, []);
 
   const selectPreset = useCallback((next: CameraPresetKey) => {
+    setFollowPlayer(false);
     setPreset(next);
     setCameraMoveNonce((n) => n + 1);
     setMobileAreaMenuOpen(false);
   }, []);
+
+  const walkToSpot = useCallback(
+    (dest: [number, number, number], targetRotY: number, pendingAction: string | null) => {
+      const startFrom = seatedState
+        ? new THREE.Vector3(...seatedState.standPos)
+        : playerPosRef.current;
+      const res = findOfficePath(startFrom, new THREE.Vector3(...dest));
+      if (!res.valid) return;
+
+      setSeatedState(null);
+      setActiveProp(null);
+      setIsFirstBUArrival(false);
+      setColleagueSpeech(null);
+      setActiveObjectPopup(null);
+      setDockContext(null);
+      setDockReaction(null);
+      pendingZoneRef.current = null;
+      pendingActionRef.current = pendingAction;
+      moveSeqRef.current += 1;
+      setMoveCommand({
+        id: moveSeqRef.current,
+        path: res.path,
+        destination: res.destination,
+        targetRotY
+      });
+      setDestMarker({ pos: res.destination, active: true });
+      setFollowPlayer(true);
+    },
+    [seatedState]
+  );
+
+  const handleSelectInteractiveObject = useCallback(
+    (key: InteractiveObjectKey, pos: [number, number, number]) => {
+      if (
+        weekendStatusRef.current === 'out_of_office' ||
+        (isAfterHoursRef.current &&
+          weekendStatusRef.current !== 'working' &&
+          weekendStatusRef.current !== 'voluntary_weekend')
+      ) {
+        return;
+      }
+      dismissOtherPopups('preserve_speech');
+      setActiveObjectPopup({ key, pos });
+    },
+    [dismissOtherPopups]
+  );
+
+  const handleSceneClick = useCallback(
+    (e: ThreeEvent<MouseEvent>) => {
+      // Disable click-to-move when out of office (declined weekend work, or after-hours when not on weekend shift)
+      if (
+        weekendStatusRef.current === 'out_of_office' ||
+        (isAfterHoursRef.current &&
+          weekendStatusRef.current !== 'working' &&
+          weekendStatusRef.current !== 'voluntary_weekend')
+      ) {
+        return;
+      }
+      // R3F `e.delta` measures pointer movement in pixels between down and up; ignore orbit drags
+      if (e.delta > 10) return;
+
+      const hitPoint = e.point;
+      // Touching anywhere outside the X3M office space/building must not simulate or trigger any action
+      if (!isPointInsideOfficeSpace(hitPoint.x, hitPoint.z, hitPoint.y)) return;
+
+      e.stopPropagation();
+      const clickedOwnSeat =
+        Math.hypot(hitPoint.x - assignedDesk.deskPos[0], hitPoint.z - assignedDesk.deskPos[2]) <= 2.6 ||
+        Math.hypot(hitPoint.x - assignedDesk.seatPos[0], hitPoint.z - assignedDesk.seatPos[2]) <= 2.3;
+
+      if (clickedOwnSeat) {
+        setColleagueSpeech(null);
+        setActiveObjectPopup(null);
+        setActiveEvent(null);
+        setDockContext(null);
+        setDockReaction(null);
+        setSeatDockAutoHidden(false);
+        setIsFirstBUArrival(false);
+        pendingActionRef.current = null;
+        pendingZoneRef.current = null;
+        const playerDistToSeat = Math.min(
+          Math.hypot(playerPosRef.current.x - assignedDesk.deskPos[0], playerPosRef.current.z - assignedDesk.deskPos[2]),
+          Math.hypot(playerPosRef.current.x - assignedDesk.seatPos[0], playerPosRef.current.z - assignedDesk.seatPos[2])
+        );
+        nearAssignedSeatRef.current = true;
+        setNearAssignedSeat(true);
+        if (playerDistToSeat <= 2.85) {
+          return;
+        }
+        walkToSpot(assignedDesk.standPos, assignedDesk.seatRotY, null);
+        return;
+      }
+
+      const startFrom = seatedState
+        ? new THREE.Vector3(...seatedState.standPos)
+        : playerPosRef.current;
+
+      const res = findOfficePath(startFrom, hitPoint);
+      if (!res.valid) return;
+
+      setSeatedState(null);
+      setActiveProp(null);
+      setIsFirstBUArrival(false);
+      setColleagueSpeech(null);
+      setActiveObjectPopup(null);
+      setDockContext(null);
+      setDockReaction(null);
+      setSeatDockAutoHidden(false);
+      pendingActionRef.current = null;
+      pendingZoneRef.current = classifyClickedZone(hitPoint.x, hitPoint.z);
+      moveSeqRef.current += 1;
+      setMoveCommand({
+        id: moveSeqRef.current,
+        path: res.path,
+        destination: res.destination
+      });
+      setDestMarker({ pos: res.destination, active: true });
+      setFollowPlayer(true);
+    },
+    [seatedState]
+  );
+
+  const handleDestinationReached = useCallback(() => {
+    setDestMarker((prev) => (prev ? { ...prev, active: false } : null));
+    const pendingAct = pendingActionRef.current;
+    pendingActionRef.current = null;
+
+    if (pendingAct === 'get_water' || pendingAct === 'get_coffee' || pendingAct === 'get_water_wellness') {
+      const isWater = pendingAct === 'get_water' || pendingAct === 'get_water_wellness';
+      const isWellnessWater = pendingAct === 'get_water_wellness';
+      setActiveProp(isWater ? 'water' : 'coffee');
+      if (isWellnessWater) {
+        agencySound.playRefresh();
+        adjustAttributes({ energy: 15, mentalHealth: 6 });
+      } else {
+        adjustAttributes(isWater ? { energy: 7, mentalHealth: 5 } : { energy: 10, creativity: 2 });
+      }
+      showTimedReaction(
+        isWellnessWater
+          ? 'Refreshed with chilled water at the dispenser! (+15 Energy)'
+          : isWater
+            ? 'Filling your cup with chilled water at the dispenser...'
+            : 'Pouring hot Lagos coffee into your mug at the dispenser...',
+        3800
+      );
+      if (actionPropTimerRef.current) clearTimeout(actionPropTimerRef.current);
+      actionPropTimerRef.current = setTimeout(() => setActiveProp(null), 3800);
+      return;
+    }
+
+    if (pendingAct === 'sit_reception') {
+      setSeatedState({
+        mode: 'sitting',
+        seatPos: [-6.8, 0.02, 7.12],
+        seatRotY: Math.PI,
+        standPos: [-5.35, 0, 6.7]
+      });
+      adjustAttributes({ energy: 4, mentalHealth: 6 });
+      showTimedReaction('Seated on the Reception lounge sofa.');
+      return;
+    }
+
+    if (pendingAct === 'play_snooker' || pendingAct === 'play_snooker_wellness') {
+      const isWellness = pendingAct === 'play_snooker_wellness';
+      setActiveProp('snooker');
+      setSnookerShotNonce((n) => n + 1);
+      agencySound.playSnookerShot();
+
+      // Queue 2 follow-up crisp snooker shots so the player visibly plays a multi-shot frame
+      snookerFollowupTimersRef.current.forEach((t) => clearTimeout(t));
+      snookerFollowupTimersRef.current = [
+        setTimeout(() => {
+          setSnookerShotNonce((n) => n + 1);
+          agencySound.playSnookerShot();
+        }, 1750),
+        setTimeout(() => {
+          setSnookerShotNonce((n) => n + 1);
+          agencySound.playSnookerShot();
+        }, 3500)
+      ];
+
+      if (isWellness) {
+        agencySound.playRefresh();
+        adjustAttributes({ energy: 15, mentalHealth: 7, communication: 2 });
+        showTimedReaction('Crisp snooker shots! You feel energized and refreshed (+15 Energy).', 5200);
+      } else {
+        adjustAttributes({ energy: 15, mentalHealth: 7, communication: 2 });
+        showTimedReaction('Taking crisp break shots on the snooker table! (+15 Energy)', 5000);
+      }
+      if (actionPropTimerRef.current) clearTimeout(actionPropTimerRef.current);
+      actionPropTimerRef.current = setTimeout(() => setActiveProp(null), 5400);
+      return;
+    }
+
+    if (pendingAct === 'take_break_seat') {
+      setSeatedState({
+        mode: 'resting',
+        seatPos: assignedDesk.seatPos,
+        seatRotY: assignedDesk.seatRotY,
+        standPos: assignedDesk.standPos
+      });
+      showTimedReaction('Resting your head on the desk for a quick recharge...', 7500);
+      if (deskBreakTimerRef.current) clearTimeout(deskBreakTimerRef.current);
+      deskBreakTimerRef.current = setTimeout(() => {
+        setSeatedState({
+          mode: 'sitting',
+          seatPos: assignedDesk.seatPos,
+          seatRotY: assignedDesk.seatRotY,
+          standPos: assignedDesk.standPos
+        });
+        agencySound.playRefresh();
+        adjustAttributes({ energy: 15, mentalHealth: 8 });
+        showTimedReaction('Refreshed and energized after your desk break! (+15 Energy)', 4200);
+      }, 7500);
+      return;
+    }
+
+    if (pendingAct === 'gist_colleague') {
+      const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+      const npc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+      npcProximityCooldownRef.current[npc.id] = Date.now();
+      setPassingGreeting(null);
+      setColleagueSpeech({
+        npc,
+        turns:
+          weekendStatusRef.current === 'voluntary_weekend'
+            ? pickRandomWeekendConversation(npc.id)
+            : pickRandomConversation(npc, gameClockRef.current),
+        step: 0
+      });
+      return;
+    }
+
+    if (pendingAct === 'lead_work_review' || pendingAct === 'lead_alignment_chat') {
+      const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+      const baseNpc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+      const lead = resolveLeadForPlayer(jobTitle, unitKey);
+      const npc = { ...baseNpc, name: lead.name, role: lead.role };
+      npcProximityCooldownRef.current[npc.id] = Date.now();
+      setPassingGreeting(null);
+      setColleagueSpeech({
+        npc,
+        turns:
+          pendingAct === 'lead_work_review'
+            ? getLeadReviewConversation(npc, jobTitle, gameClockRef.current)
+            : getLeadAlignmentConversation(npc, jobTitle, gameClockRef.current),
+        step: 0,
+        showReturnToSeat: true
+      });
+      return;
+    }
+
+    if (pendingAct === 'bu_brainstorm_session') {
+      const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+      const baseNpc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+      const lead = resolveLeadForPlayer(jobTitle, unitKey);
+      const campaign = pickRandomBrainstormConversation();
+      const npc = {
+        ...baseNpc,
+        name: lead.name,
+        role: `${lead.role} · ${campaign.title}`
+      };
+      npcProximityCooldownRef.current[npc.id] = Date.now();
+      setPassingGreeting(null);
+      setColleagueSpeech({
+        npc,
+        turns: campaign.turns,
+        step: 0,
+        showReturnToSeat: true
+      });
+      return;
+    }
+
+    if (pendingAct === 'bu_dry_run') {
+      const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+      const baseNpc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+      const lead = resolveLeadForPlayer(jobTitle, unitKey);
+      const meta = activeDryRunMetaRef.current;
+      const npc = {
+        ...baseNpc,
+        name: lead.name,
+        role: `${lead.role} · ${meta.brand} ${meta.sessionKind === 'pitch' ? 'Pitch' : 'Presentation'} Dry Run`
+      };
+      npcProximityCooldownRef.current[npc.id] = Date.now();
+      setPassingGreeting(null);
+      setColleagueSpeech({
+        npc,
+        turns: pickRandomDryRunConversation(meta.brand, meta.sessionKind, lead.name),
+        step: 0,
+        showReturnToSeat: true,
+        isBuAlignmentHuddle: true
+      });
+      return;
+    }
+
+    if (pendingAct === 'bu_alignment_huddle') {
+      const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+      const baseNpc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+      const lead = resolveLeadForPlayer(jobTitle, unitKey);
+      const npc = { ...baseNpc, name: lead.name, role: lead.role };
+      npcProximityCooldownRef.current[npc.id] = Date.now();
+      setPassingGreeting(null);
+      setColleagueSpeech({
+        npc,
+        turns: getBUAlignmentHuddleConversation(npc),
+        step: 0,
+        isBuAlignmentHuddle: true
+      });
+      // Alignment lasts max 3 minutes (180,000ms), then pops "Get back to work"
+      if (buAlignmentTimerRef.current) clearTimeout(buAlignmentTimerRef.current);
+      buAlignmentTimerRef.current = setTimeout(() => {
+        finishBuAlignmentHuddle();
+      }, 180000);
+      return;
+    }
+
+    if (pendingAct === 'tgit_center') {
+      showTimedReaction('TGIT is live! Mingling with the whole X3M crew at the center hub!', 5000);
+      return;
+    }
+
+    if (pendingAct === 'arrive_seat') {
+      nearAssignedSeatRef.current = true;
+      setNearAssignedSeat(true);
+      return;
+    }
+
+    if (pendingAct === 'eat_breakfast' || pendingAct === 'eat_lunch_home' || pendingAct === 'chowdeck_eat_at_desk') {
+      const mType =
+        pendingAct === 'eat_breakfast'
+          ? 'breakfast'
+          : pendingAct === 'chowdeck_eat_at_desk'
+            ? 'lunch_chowdeck'
+            : 'lunch_home';
+      setSeatedState({
+        mode: 'sitting',
+        seatPos: assignedDesk.seatPos,
+        seatRotY: assignedDesk.seatRotY,
+        standPos: assignedDesk.standPos
+      });
+      setMealOnDesk(mType);
+      setActiveProp('eating');
+      adjustAttributes({ energy: 14, mentalHealth: 6 });
+      showTimedReaction(
+        mType === 'breakfast'
+          ? 'Enjoying your breakfast plate at your desk!'
+          : mType === 'lunch_chowdeck'
+            ? 'Unpacked your Chowdeck order — enjoying lunch at your desk!'
+            : 'Enjoying your home-cooked meal at your desk!',
+        6500
+      );
+      if (mealTimerRef.current) clearTimeout(mealTimerRef.current);
+      mealTimerRef.current = setTimeout(() => {
+        setActiveProp(null);
+        setMealOnDesk(null);
+      }, 6500);
+      return;
+    }
+
+    if (pendingAct === 'chowdeck_pickup') {
+      // Stepping back in from Chowdeck pickup is NOT first entry of the day
+      enteredBuildingRef.current = true;
+      firedEventsRef.current.add('welcome_reception');
+      firstBUArrivalDoneRef.current = true;
+      setIsFirstBUArrival(false);
+      showTimedReaction('Chowdeck Rider: "Here\'s your hot order, boss! Enjoy your meal!"', 3200);
+      setActiveProp('chowdeck_bag');
+      setTimeout(() => {
+        setChowdeckArrived(false);
+        walkToSpot(assignedDesk.standPos, assignedDesk.seatRotY, 'chowdeck_eat_at_desk');
+        setActiveProp('chowdeck_bag');
+      }, 1800);
+      return;
+    }
+
+    // Check assigned seat proximity FIRST so clicking/walking to your own seat always shows "Sit down / Get to work"
+    // (including on in-office weekend days when another BU colleague happens to stand nearby).
+    const distToMyDesk = Math.min(
+      Math.hypot(playerPosRef.current.x - assignedDesk.deskPos[0], playerPosRef.current.z - assignedDesk.deskPos[2]),
+      Math.hypot(playerPosRef.current.x - assignedDesk.seatPos[0], playerPosRef.current.z - assignedDesk.seatPos[2])
+    );
+    const isNearMySeat = distToMyDesk <= 2.85;
+    if (isNearMySeat) {
+      nearAssignedSeatRef.current = true;
+      setNearAssignedSeat(true);
+      setSeatDockAutoHidden(false);
+      setColleagueSpeech(null);
+      setActiveObjectPopup(null);
+      setDockContext(null);
+      pendingZoneRef.current = null;
+      return;
+    }
+    if (nearAssignedSeatRef.current) {
+      nearAssignedSeatRef.current = false;
+      setNearAssignedSeat(false);
+    }
+
+    // Check if character STOPPED right next to an NPC in another BU -> start varied conversation (random gate on voluntary weekends)
+    pendingZoneRef.current = null;
+    const isVoluntaryWeekendStop = weekendStatusRef.current === 'voluntary_weekend';
+    const myUnit = assignedDesk.unitCode;
+    const stopCandidateNpcs = isVoluntaryWeekendStop
+      ? [BU_COLLEAGUES.BU1, BU_COLLEAGUES.BU2]
+      : Object.values(BU_COLLEAGUES);
+    const stoppedNearOtherNpc = stopCandidateNpcs.find(
+      (n) =>
+        n.unitCode !== myUnit &&
+        Math.hypot(playerPosRef.current.x - n.position[0], playerPosRef.current.z - n.position[2]) <= 2.1
+    );
+    if (stoppedNearOtherNpc) {
+      const now = Date.now();
+      if (isVoluntaryWeekendStop) {
+        const cooldownUntil = weekendNpcCooldownUntilRef.current[stoppedNearOtherNpc.id] ?? 0;
+        if (now < cooldownUntil || !shouldTriggerWeekendNpcChat('stop')) {
+          weekendNpcCooldownUntilRef.current[stoppedNearOtherNpc.id] = Math.max(cooldownUntil, now + 20000);
+        } else {
+          weekendNpcCooldownUntilRef.current[stoppedNearOtherNpc.id] = now + 3 * 60 * 1000;
+          setPassingGreeting(null);
+          setColleagueSpeech({
+            npc: stoppedNearOtherNpc,
+            turns: pickRandomWeekendConversation(stoppedNearOtherNpc.id),
+            step: 0
+          });
+          return;
+        }
+      } else {
+        npcProximityCooldownRef.current[stoppedNearOtherNpc.id] = now;
+        setPassingGreeting(null);
+        setColleagueSpeech({
+          npc: stoppedNearOtherNpc,
+          turns: pickRandomConversation(stoppedNearOtherNpc, gameClockRef.current),
+          step: 0
+        });
+        return;
+      }
+    }
+  }, [adjustAttributes, assignedDesk, finishBuAlignmentHuddle, jobTitle, showTimedReaction, walkToSpot]);
+
+  const handleManualMoveStop = useCallback(() => {
+    if (shouldWalkInRef.current || colleagueSpeechRef.current) return;
+    const distToMyDesk = Math.min(
+      Math.hypot(playerPosRef.current.x - assignedDesk.deskPos[0], playerPosRef.current.z - assignedDesk.deskPos[2]),
+      Math.hypot(playerPosRef.current.x - assignedDesk.seatPos[0], playerPosRef.current.z - assignedDesk.seatPos[2])
+    );
+    const isNearMySeat = distToMyDesk <= 2.85;
+    if (isNearMySeat) {
+      nearAssignedSeatRef.current = true;
+      setNearAssignedSeat(true);
+      setSeatDockAutoHidden(false);
+      return;
+    }
+    if (nearAssignedSeatRef.current) {
+      nearAssignedSeatRef.current = false;
+      setNearAssignedSeat(false);
+    }
+    const isVoluntaryWeekendStop = weekendStatusRef.current === 'voluntary_weekend';
+    const myUnit = assignedDesk.unitCode;
+    const stopCandidateNpcs = isVoluntaryWeekendStop
+      ? [BU_COLLEAGUES.BU1, BU_COLLEAGUES.BU2]
+      : Object.values(BU_COLLEAGUES);
+    const stoppedNearOtherNpc = stopCandidateNpcs.find(
+      (n) =>
+        n.unitCode !== myUnit &&
+        Math.hypot(playerPosRef.current.x - n.position[0], playerPosRef.current.z - n.position[2]) <= 1.85
+    );
+    if (stoppedNearOtherNpc) {
+      const now = Date.now();
+      if (isVoluntaryWeekendStop) {
+        const cooldownUntil = weekendNpcCooldownUntilRef.current[stoppedNearOtherNpc.id] ?? 0;
+        if (now < cooldownUntil || !shouldTriggerWeekendNpcChat('stop')) {
+          weekendNpcCooldownUntilRef.current[stoppedNearOtherNpc.id] = Math.max(cooldownUntil, now + 20000);
+          return;
+        }
+        weekendNpcCooldownUntilRef.current[stoppedNearOtherNpc.id] = now + 3 * 60 * 1000;
+      } else {
+        npcProximityCooldownRef.current[stoppedNearOtherNpc.id] = now;
+      }
+      setPassingGreeting(null);
+      setDockContext(null);
+      setColleagueSpeech({
+        npc: stoppedNearOtherNpc,
+        turns: isVoluntaryWeekendStop
+          ? pickRandomWeekendConversation(stoppedNearOtherNpc.id)
+          : pickRandomConversation(stoppedNearOtherNpc, gameClockRef.current),
+        step: 0
+      });
+    }
+  }, [assignedDesk.deskPos, assignedDesk.unitCode]);
+
+  const handleManualMoveStart = useCallback(() => {
+    pendingZoneRef.current = null;
+    pendingActionRef.current = null;
+    setSeatedState(null);
+    setActiveProp(null);
+    setColleagueSpeech(null);
+    setActiveObjectPopup(null);
+    setDestMarker(null);
+    setDockContext(null);
+    setDockReaction(null);
+    setFollowPlayer(true);
+  }, []);
+
+  const handleDockAction = useCallback(
+    (action: DockActionItem) => {
+      if (isFirstBUArrival) {
+        setIsFirstBUArrival(false);
+      }
+      if (action.id === 'sit_desk') {
+        setSeatedState({
+          mode: 'sitting',
+          seatPos: assignedDesk.seatPos,
+          seatRotY: assignedDesk.seatRotY,
+          standPos: assignedDesk.standPos
+        });
+        adjustAttributes({ energy: 3, mentalHealth: 2 });
+        showTimedReaction('Seated at your desk — ready whenever you are.');
+        // Auto-hide the floating seat dock cleanly after max 10 seconds (8s)
+        if (seatDockHideTimerRef.current) clearTimeout(seatDockHideTimerRef.current);
+        seatDockHideTimerRef.current = setTimeout(() => setSeatDockAutoHidden(true), 8000);
+      } else if (action.id === 'work_desk') {
+        setSeatedState({
+          mode: 'typing',
+          seatPos: assignedDesk.seatPos,
+          seatRotY: assignedDesk.seatRotY,
+          standPos: assignedDesk.standPos
+        });
+        adjustAttributes({ creativity: 3, criticalThinking: 3, energy: -4 });
+        showTimedReaction('Locked in at your desk — working on your computer!');
+        // Auto-hide the floating seat dock cleanly after max 10 seconds (8s)
+        if (seatDockHideTimerRef.current) clearTimeout(seatDockHideTimerRef.current);
+        seatDockHideTimerRef.current = setTimeout(() => setSeatDockAutoHidden(true), 8000);
+      } else if (action.id === 'gist_desk') {
+        const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+        const npc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+        const standX = npc.position[0] + (npc.rotY < 0 ? -0.9 : 0.9);
+        const standZ = npc.position[2];
+        const faceYaw = Math.atan2(npc.position[0] - standX, npc.position[2] - standZ);
+        walkToSpot([standX, npc.position[1], standZ], faceYaw, 'gist_colleague');
+      } else if (action.id === 'get_water') {
+        walkToSpot([0.66, 0, 4.9], Math.PI / 2, 'get_water');
+      } else if (action.id === 'get_coffee') {
+        walkToSpot([0.66, 0, 4.9], Math.PI / 2, 'get_coffee');
+      } else if (action.id === 'stand_up') {
+        setSeatedState(null);
+        setDockReaction(null);
+        setSeatDockAutoHidden(false);
+        if (seatDockHideTimerRef.current) clearTimeout(seatDockHideTimerRef.current);
+      } else if (action.reaction) {
+        showTimedReaction(action.reaction);
+      }
+    },
+    [adjustAttributes, assignedDesk, isFirstBUArrival, showTimedReaction, walkToSpot]
+  );
+
+  const handleObjectAction = useCallback(
+    (actionId: string) => {
+      if (actionId === 'get_water') {
+        walkToSpot([0.66, 0, 4.9], Math.PI / 2, 'get_water');
+      } else if (actionId === 'get_coffee') {
+        walkToSpot([0.66, 0, 4.9], Math.PI / 2, 'get_coffee');
+      } else if (actionId === 'sit_reception') {
+        walkToSpot([-5.35, 0, 6.7], -Math.PI * 0.75, 'sit_reception');
+      } else if (actionId === 'play_snooker') {
+        walkToSpot([-0.6, 0, -2.42], Math.PI, 'play_snooker');
+      }
+    },
+    [walkToSpot]
+  );
+
+  const handleEncounterChoice = useCallback(
+    (encounterId: string, optionId: string) => {
+      setActiveEvent(null);
+
+      if (encounterId === 'welcome_reception' && !shouldWalkInRef.current) {
+        const distToDesk = Math.hypot(
+          playerPosRef.current.x - assignedDesk.standPos[0],
+          playerPosRef.current.z - assignedDesk.standPos[2]
+        );
+        if (distToDesk > 1.2) {
+          walkToSpot(assignedDesk.standPos, assignedDesk.seatRotY, 'arrive_seat');
+        } else {
+          setDockContext('my_desk');
+        }
+        return;
+      }
+
+      if (encounterId === 'breakfast_choice' && optionId === 'now') {
+        const distToDesk = Math.hypot(
+          playerPosRef.current.x - assignedDesk.deskPos[0],
+          playerPosRef.current.z - assignedDesk.deskPos[2]
+        );
+        if (distToDesk <= 2.4) {
+          setSeatedState({
+            mode: 'sitting',
+            seatPos: assignedDesk.seatPos,
+            seatRotY: assignedDesk.seatRotY,
+            standPos: assignedDesk.standPos
+          });
+          setMealOnDesk('breakfast');
+          setActiveProp('eating');
+          adjustAttributes({ energy: 14, mentalHealth: 6 });
+          if (mealTimerRef.current) clearTimeout(mealTimerRef.current);
+          mealTimerRef.current = setTimeout(() => {
+            setActiveProp(null);
+            setMealOnDesk(null);
+          }, 6500);
+        } else {
+          walkToSpot(assignedDesk.standPos, assignedDesk.seatRotY, 'eat_breakfast');
+        }
+        return;
+      }
+
+      if (encounterId === 'cd_passing' && optionId === 'busy') {
+        setSeatedState({
+          mode: 'typing',
+          seatPos: assignedDesk.seatPos,
+          seatRotY: assignedDesk.seatRotY,
+          standPos: assignedDesk.standPos
+        });
+        return;
+      }
+
+      if ((encounterId === 'bu_brainstorm' || encounterId === 'bu_brainstorm_reminder') && optionId === 'join') {
+        if (brainstormReminderTimerRef.current) {
+          clearTimeout(brainstormReminderTimerRef.current);
+          brainstormReminderTimerRef.current = null;
+        }
+        if (brainstormMissTimerRef.current) {
+          clearTimeout(brainstormMissTimerRef.current);
+          brainstormMissTimerRef.current = null;
+        }
+        brainstormPenalizedRef.current = true;
+        applyWalletEvent('bu_brainstorm', 5000);
+        adjustAttributes({ creativity: 5, criticalThinking: 3, communication: 3, energy: -3 });
+        const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+        setBuAlignmentUnit(unitKey);
+        const npc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+        const standX = npc.position[0] + (npc.rotY < 0 ? -0.9 : 0.9);
+        const standZ = npc.position[2];
+        const faceYaw = Math.atan2(npc.position[0] - standX, npc.position[2] - standZ);
+        walkToSpot([standX, npc.position[1], standZ], faceYaw, 'bu_brainstorm_session');
+        return;
+      }
+
+      if ((encounterId === 'bu_brainstorm' || encounterId === 'bu_brainstorm_reminder') && optionId === 'ignore') {
+        if (brainstormReminderTimerRef.current) {
+          clearTimeout(brainstormReminderTimerRef.current);
+          brainstormReminderTimerRef.current = null;
+        }
+        if (brainstormMissTimerRef.current) {
+          clearTimeout(brainstormMissTimerRef.current);
+          brainstormMissTimerRef.current = null;
+        }
+        if (!brainstormPenalizedRef.current) {
+          brainstormPenalizedRef.current = true;
+          applyWalletEvent('bu_brainstorm_miss', -5000);
+          showTimedReaction('Ignored BU brainstorm — ₦5,000 deducted from wallet.', 4200);
+        }
+        return;
+      }
+
+      if (encounterId === 'dry_run_cd' && optionId === 'go_dry_run') {
+        adjustAttributes({ creativity: 5, communication: 4, energy: -3 });
+        const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+        setBuAlignmentUnit(unitKey);
+        const npc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+        const standX = npc.position[0] + (npc.rotY < 0 ? -0.9 : 0.9);
+        const standZ = npc.position[2];
+        const faceYaw = Math.atan2(npc.position[0] - standX, npc.position[2] - standZ);
+        walkToSpot([standX, npc.position[1], standZ], faceYaw, 'bu_dry_run');
+        return;
+      }
+
+      if (encounterId === 'lead_alignment_chat' && optionId === 'go_chat') {
+        const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+        const npc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+        const standX = npc.position[0] + (npc.rotY < 0 ? -0.9 : 0.9);
+        const standZ = npc.position[2];
+        const faceYaw = Math.atan2(npc.position[0] - standX, npc.position[2] - standZ);
+        walkToSpot([standX, npc.position[1], standZ], faceYaw, 'lead_alignment_chat');
+        return;
+      }
+
+      if (encounterId === 'work_review_lead' && optionId === 'review_now') {
+        if (reviewMissTimerRef.current) {
+          clearTimeout(reviewMissTimerRef.current);
+          reviewMissTimerRef.current = null;
+        }
+        reviewPenalizedRef.current = true;
+        const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+        const npc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+        const standX = npc.position[0] + (npc.rotY < 0 ? -0.9 : 0.9);
+        const standZ = npc.position[2];
+        const faceYaw = Math.atan2(npc.position[0] - standX, npc.position[2] - standZ);
+        walkToSpot([standX, npc.position[1], standZ], faceYaw, 'lead_work_review');
+        return;
+      }
+
+      if (encounterId === 'work_review_lead' && optionId === 'review_later') {
+        if (reviewMissTimerRef.current) {
+          clearTimeout(reviewMissTimerRef.current);
+          reviewMissTimerRef.current = null;
+        }
+        if (!reviewPenalizedRef.current) {
+          reviewPenalizedRef.current = true;
+          applyWalletEvent('work_review_miss', -5000);
+          showTimedReaction('Skipped work review — ₦5,000 deducted from wallet.', 4200);
+        }
+        return;
+      }
+
+      if (encounterId === 'bu_alignment') {
+        const storageKey = 'x3m_align_misses';
+        if (optionId === 'attend') {
+          if (typeof window !== 'undefined') window.localStorage.setItem(storageKey, '0');
+          applyWalletEvent('bu_alignment_attend', 5000);
+          adjustAttributes({ criticalThinking: 4, communication: 3, energy: -3 });
+          const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+          setBuAlignmentUnit(unitKey);
+          const npc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+          const standX = npc.position[0] + (npc.rotY < 0 ? -0.9 : 0.9);
+          const standZ = npc.position[2];
+          const faceYaw = Math.atan2(npc.position[0] - standX, npc.position[2] - standZ);
+          walkToSpot([standX, npc.position[1], standZ], faceYaw, 'bu_alignment_huddle');
+        } else {
+          applyWalletEvent('bu_alignment_miss', -5000);
+          const prevMisses =
+            typeof window !== 'undefined'
+              ? parseInt(window.localStorage.getItem(storageKey) || '0', 10) || 0
+              : 0;
+          const nextMisses = prevMisses + 1;
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem(storageKey, nextMisses >= 3 ? '0' : String(nextMisses));
+          }
+          if (nextMisses >= 3) {
+            pushAgencyNotification({
+              type: 'HR_NOTICE',
+              title: 'Official HR Query',
+              message: `Issued for missing 3 consecutive ${assignedDesk.unitCode} Morning Alignment sessions.`,
+              payload: {
+                kind: 'QUERY',
+                playerName: playerName || 'X3M Associate',
+                jobTitle: jobTitle || 'Agency Associate',
+                businessUnit: unitName || assignedDesk.unitCode,
+                category: 'BU_ALIGNMENT',
+                missedCount: 3,
+                penaltyTotal: 15000,
+                issuedDate: new Date().toLocaleDateString('en-US', {
+                  month: 'long',
+                  day: 'numeric',
+                  year: 'numeric'
+                })
+              }
+            });
+          }
+        }
+        return;
+      }
+
+      if (encounterId === 'ceo_walkby' && optionId === 'stay_busy') {
+        const distToDesk = Math.hypot(
+          playerPosRef.current.x - assignedDesk.deskPos[0],
+          playerPosRef.current.z - assignedDesk.deskPos[2]
+        );
+        if (distToDesk <= 2.4) {
+          setSeatedState({
+            mode: 'typing',
+            seatPos: assignedDesk.seatPos,
+            seatRotY: assignedDesk.seatRotY,
+            standPos: assignedDesk.standPos
+          });
+        }
+        return;
+      }
+
+      if (encounterId === 'tgit_thursday') {
+        const storageKey = 'x3m_tgit_misses';
+        if (optionId === 'attend_tgit') {
+          if (typeof window !== 'undefined') window.localStorage.setItem(storageKey, '0');
+          applyWalletEvent('tgit_attend', 5000);
+          adjustAttributes({ communication: 6, mentalHealth: 8, energy: 4 });
+          setTgitGatheringActive(true);
+          setPreset('overview');
+          walkToSpot([-0.35, 0, -0.35], 0, 'tgit_center');
+          if (tgitTimerRef.current) clearTimeout(tgitTimerRef.current);
+          tgitTimerRef.current = setTimeout(() => setTgitGatheringActive(false), 24000);
+        } else {
+          applyWalletEvent('tgit_miss', -5000);
+          const prevMisses =
+            typeof window !== 'undefined'
+              ? parseInt(window.localStorage.getItem(storageKey) || '0', 10) || 0
+              : 0;
+          const nextMisses = prevMisses + 1;
+          if (typeof window !== 'undefined') {
+            window.localStorage.setItem(storageKey, nextMisses >= 3 ? '0' : String(nextMisses));
+          }
+          if (nextMisses >= 3) {
+            pushAgencyNotification({
+              type: 'HR_NOTICE',
+              title: 'Official HR Query',
+              message: 'Issued for missing 3 consecutive TGIT (Thank God It\'s Thursday) sessions.',
+              payload: {
+                kind: 'QUERY',
+                playerName: playerName || 'X3M Associate',
+                jobTitle: jobTitle || 'Agency Associate',
+                businessUnit: unitName || assignedDesk.unitCode,
+                category: 'TGIT',
+                missedCount: 3,
+                penaltyTotal: 15000,
+                issuedDate: new Date().toLocaleDateString('en-US', {
+                  month: 'long',
+                  day: 'numeric',
+                  year: 'numeric'
+                })
+              }
+            });
+          }
+        }
+        return;
+      }
+
+      if (encounterId === 'lunch_time' && optionId === 'brought_food') {
+        const distToDesk = Math.hypot(
+          playerPosRef.current.x - assignedDesk.deskPos[0],
+          playerPosRef.current.z - assignedDesk.deskPos[2]
+        );
+        if (distToDesk <= 2.4) {
+          setSeatedState({
+            mode: 'sitting',
+            seatPos: assignedDesk.seatPos,
+            seatRotY: assignedDesk.seatRotY,
+            standPos: assignedDesk.standPos
+          });
+          setMealOnDesk('lunch_home');
+          setActiveProp('eating');
+          adjustAttributes({ energy: 14, mentalHealth: 6 });
+          if (mealTimerRef.current) clearTimeout(mealTimerRef.current);
+          mealTimerRef.current = setTimeout(() => {
+            setActiveProp(null);
+            setMealOnDesk(null);
+          }, 6800);
+        } else {
+          walkToSpot(assignedDesk.standPos, assignedDesk.seatRotY, 'eat_lunch_home');
+        }
+        return;
+      }
+
+      if (encounterId === 'lunch_time' && optionId === 'order_chowdeck') {
+        setActiveProp('phone');
+        if (actionPropTimerRef.current) clearTimeout(actionPropTimerRef.current);
+        actionPropTimerRef.current = setTimeout(() => {
+          setActiveProp(null);
+        }, 4200);
+
+        // Order arrives after 2–3 minutes (120–165s) with branded bike & rider at the gate
+        if (chowdeckTimerRef.current) clearTimeout(chowdeckTimerRef.current);
+        chowdeckDeferCountRef.current = 0;
+        const deliveryDelayMs = 120000 + Math.floor(Math.random() * 45000);
+        chowdeckTimerRef.current = setTimeout(() => {
+          setChowdeckArrived(true);
+          presentEvent(CHOWDECK_ARRIVED_EVENT);
+        }, deliveryDelayMs);
+        return;
+      }
+
+      if (encounterId === 'get_back_to_work' && optionId === 'return_seat') {
+        walkToSpot(assignedDesk.standPos, assignedDesk.seatRotY, 'arrive_seat');
+        return;
+      }
+
+      if (encounterId === 'chowdeck_arrived' && optionId === 'go_pickup') {
+        if (chowdeckTimerRef.current) clearTimeout(chowdeckTimerRef.current);
+        chowdeckDeferCountRef.current = 0;
+        setPreset('entrance');
+        walkToSpot([-17.2, 0, 5.1], -Math.PI / 2, 'chowdeck_pickup');
+        return;
+      }
+
+      if (encounterId === 'chowdeck_arrived' && optionId === 'im_coming') {
+        if (chowdeckTimerRef.current) clearTimeout(chowdeckTimerRef.current);
+        chowdeckDeferCountRef.current += 1;
+        if (chowdeckDeferCountRef.current === 1) {
+          // First "I'm coming": re-trigger the pickup prompt after 2 minutes (120s)
+          showTimedReaction('Chowdeck rider is waiting — buzzing you again in 2 minutes.', 4200);
+          chowdeckTimerRef.current = setTimeout(() => {
+            presentEvent(CHOWDECK_ARRIVED_EVENT);
+          }, 120000);
+        } else {
+          // Second "I'm coming": rider waits 90 seconds, then leaves
+          showTimedReaction('Chowdeck rider will wait 90 seconds before leaving.', 4200);
+          chowdeckTimerRef.current = setTimeout(() => {
+            chowdeckDeferCountRef.current = 0;
+            setChowdeckArrived(false);
+            setActiveEvent((curr) => (curr?.id === 'chowdeck_arrived' ? null : curr));
+            showTimedReaction('Your Chowdeck rider waited 90 seconds and left with the order.', 5200);
+            pushAgencyNotification({
+              type: 'SYSTEM',
+              title: 'Chowdeck Rider Left',
+              message:
+                'Your Chowdeck rider waited at the gate after your second "I\'m coming" and left after 90 seconds.'
+            });
+          }, 90000);
+        }
+      }
+    },
+    [
+      adjustAttributes,
+      applyWalletEvent,
+      assignedDesk,
+      jobTitle,
+      playerName,
+      presentEvent,
+      pushAgencyNotification,
+      showTimedReaction,
+      unitName,
+      walkToSpot
+    ]
+  );
+
+  const handleFollowInterrupt = useCallback(() => {
+    setFollowPlayer(false);
+  }, []);
+
+  // 5-minute expiry window on urgent weekend work call -> deduct ₦20,000 & log in My inbox
+  useEffect(() => {
+    if (weekendMissTimerRef.current) {
+      clearTimeout(weekendMissTimerRef.current);
+      weekendMissTimerRef.current = null;
+    }
+    if (weekendStatus !== 'pending') return;
+    const dayKeyNow = weekendDayKey || gameClockRef.current.dayKey;
+    const dayLabel = weekendDayName || gameClockRef.current.dayName || 'Weekend';
+    weekendMissTimerRef.current = setTimeout(() => {
+      if (weekendStatusRef.current !== 'pending') return;
+      const storageKey = `x3m_weekend_decision_${dayKeyNow}`;
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem(storageKey, 'out_of_office');
+      }
+      setWeekendStatus('out_of_office');
+      setWeekendChillAvailable(true);
+      setShouldWalkIn(false);
+      shouldWalkInRef.current = false;
+      setActiveEvent(null);
+      setActiveObjectPopup(null);
+      setColleagueSpeech(null);
+      setDockContext(null);
+      applyWalletEvent('weekend_work_miss', -20000);
+      pushAgencyNotification({
+        type: 'SYSTEM',
+        title: `Missed Weekend Work Call · -₦20,000 (${dayLabel})`,
+        message: `You did not respond to the urgent weekend client request call for ${dayLabel} within 5 minutes. ₦20,000 has been deducted from your wallet.`
+      });
+      showTimedReaction(
+        'Missed urgent weekend work call — -₦20,000 deducted from your wallet.',
+        5400
+      );
+    }, 5 * 60 * 1000);
+
+    return () => {
+      if (weekendMissTimerRef.current) {
+        clearTimeout(weekendMissTimerRef.current);
+        weekendMissTimerRef.current = null;
+      }
+    };
+  }, [applyWalletEvent, pushAgencyNotification, showTimedReaction, weekendDayKey, weekendDayName, weekendStatus]);
+
+  const handleGoToOfficeWeekend = useCallback(() => {
+    const dayKeyNow = weekendDayKey || gameClockRef.current.dayKey;
+    if (typeof window !== 'undefined' && dayKeyNow) {
+      window.localStorage.setItem(`x3m_weekend_decision_${dayKeyNow}`, 'voluntary_weekend');
+    }
+    agencySound.playClick();
+    dismissOtherPopups();
+    // Walk in cleanly from outside through the gate -> front door -> office -> assigned seat
+    // without triggering weekday reception welcome or "It's another day to do great stuff!"
+    enteredBuildingRef.current = false;
+    firstBUArrivalDoneRef.current = true;
+    setIsFirstBUArrival(false);
+    setSeatedState(null);
+    setActiveProp(null);
+    setPreset('entrance');
+    setWalkKey((k) => k + 1);
+    shouldWalkInRef.current = true;
+    setShouldWalkIn(true);
+    setWeekendChillAvailable(false);
+    setWeekendStatus('voluntary_weekend');
+    weekendFirstPassTriggeredRef.current = false;
+    adjustAttributes({ energy: -15, mentalHealth: -3 });
+    showTimedReaction(
+      "Heading into the office for a quiet weekend! (-15 Energy) No meetings or walk-ins today.",
+      5000
+    );
+  }, [adjustAttributes, dismissOtherPopups, showTimedReaction, weekendDayKey]);
+
+  const handleWeekendDecision = useCallback(
+    (choice: 'agree' | 'refuse') => {
+      if (weekendMissTimerRef.current) {
+        clearTimeout(weekendMissTimerRef.current);
+        weekendMissTimerRef.current = null;
+      }
+      const dayKeyNow = weekendDayKey || gameClockRef.current.dayKey;
+      const storageKey = `x3m_weekend_decision_${dayKeyNow}`;
+
+      if (choice === 'agree') {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(storageKey, 'working');
+        }
+        setWeekendChillAvailable(false);
+        setWeekendStatus('working');
+        applyWalletEvent('weekend_work_agree', 20000);
+        adjustAttributes({ energy: -35, mentalHealth: -8, creativity: 4, criticalThinking: 3 });
+        showTimedReaction(
+          'Weekend client shift active! +₦20,000 credited — heavy weekend workload drained -35 Energy.',
+          5200
+        );
+        if (!seatedState) {
+          walkToSpot(assignedDesk.standPos, assignedDesk.seatRotY, 'work_seat');
+        }
+      } else {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(storageKey, 'out_of_office');
+        }
+        setWeekendStatus('out_of_office');
+        setWeekendChillAvailable(true);
+        setShouldWalkIn(false);
+        shouldWalkInRef.current = false;
+        setActiveEvent(null);
+        setActiveObjectPopup(null);
+        setColleagueSpeech(null);
+        setDockContext(null);
+        applyWalletEvent('weekend_work_refuse', -10000);
+        adjustAttributes({ energy: 35, mentalHealth: 12 });
+        showTimedReaction(
+          'Weekend rest taken: -₦10,000 deducted, +35 Energy restored. You are out of the office, but you can still attend to pending briefs.',
+          5600
+        );
+      }
+    },
+    [
+      adjustAttributes,
+      applyWalletEvent,
+      assignedDesk.seatRotY,
+      assignedDesk.standPos,
+      seatedState,
+      showTimedReaction,
+      walkToSpot,
+      weekendDayKey
+    ]
+  );
+
+  const handleSubmitPendingBrief = useCallback(
+    async (briefId: string, submissionText: string) => {
+      const target = pendingBriefs.find((b) => b.id === briefId);
+      if (!target) return;
+
+      let score = 84;
+      let feedback =
+        'Sharp agency thinking! Your deliverable has been logged for your Lead to review ahead of client sign-off.';
+
+      try {
+        const res = await fetch('/api/briefs/evaluate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            briefTitle: target.title,
+            briefDescription: target.description,
+            careerTrack: trackName || jobTitle || 'Creative',
+            rubric: { originality: 35, strategy: 35, clarity: 30 },
+            submissionContent: submissionText
+          })
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            evaluation?: { score?: number; feedback?: string };
+          };
+          if (typeof data?.evaluation?.score === 'number') {
+            score = data.evaluation.score;
+          }
+          if (data?.evaluation?.feedback) {
+            feedback = data.evaluation.feedback;
+          }
+        }
+      } catch {
+        // Graceful fallback if evaluation service is offline
+      }
+
+      setPendingBriefs((prev) =>
+        prev.map((b) =>
+          b.id === briefId ? { ...b, status: 'submitted', score, feedback } : b
+        )
+      );
+      adjustAttributes({ creativity: 4, criticalThinking: 4, communication: 3 });
+      showTimedReaction(`Brief "${target.title}" submitted! Score: ${score}/100.`, 4500);
+    },
+    [adjustAttributes, jobTitle, pendingBriefs, showTimedReaction, trackName]
+  );
+
+  const isWeekendNow =
+    weekendStatus !== 'none' || /saturday|sunday/i.test(liveClockLabel);
+  const weekdayCheckInsCount = attendanceRecords.filter(
+    (r) => r.status === 'On Time' || r.status === 'Late'
+  ).length;
+  const elapsedGameDays = Math.max(1, currentGameDay - hiredGameDay + 1);
+  const expectedWeekdays = Math.max(1, Math.round(elapsedGameDays * (5 / 7)));
+  const attendancePercent = Math.min(
+    100,
+    Math.round((weekdayCheckInsCount / expectedWeekdays) * 100)
+  );
+
+  const todayAttendanceKey = gameClockRef.current.dayKey || `Day ${currentGameDay}`;
+  const todayAttendance = attendanceRecords.find((r) => r.dayKey === todayAttendanceKey) ?? null;
+
+  const handleCheckIn = useCallback(() => {
+    if (
+      weekendStatusRef.current !== 'none' ||
+      gameClockRef.current.isWeekend ||
+      /saturday|sunday/i.test(gameClockRef.current.dayName)
+    ) {
+      showTimedReaction('Check-in is only available on weekdays.', 3400);
+      return;
+    }
+    const dayKeyNow = gameClockRef.current.dayKey || `Day ${currentGameDay}`;
+    if (attendanceRecords.some((r) => r.dayKey === dayKeyNow)) return;
+
+    const dayNameNow = gameClockRef.current.dayName || 'Monday';
+    const timePart = liveClockLabel.split('·')[1]?.trim() || '8:00 AM';
+    const minsInDay = gameClockRef.current.hour * 60 + gameClockRef.current.minute;
+
+    const status: 'On Time' | 'Late' = minsInDay > 9 * 60 ? 'Late' : 'On Time';
+
+    const newRecord = {
+      dayKey: dayKeyNow,
+      dayName: dayNameNow,
+      gameDay: currentGameDay,
+      checkedInAt: timePart,
+      status,
+      recordedAtIso: new Date().toISOString()
+    };
+
+    setAttendanceRecords((prev) => {
+      const updated = [newRecord, ...prev].slice(0, 60);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem('x3m_attendance_records_v1', JSON.stringify(updated));
+        } catch {
+          // Ignore storage quota issues
+        }
+      }
+      return updated;
+    });
+
+    agencySound.playClick();
+    showTimedReaction(`Checked in for ${dayNameNow} at ${timePart} · ${status}`, 4200);
+    pushAgencyNotification({
+      type: 'SYSTEM',
+      title: `Attendance Checked In · ${status}`,
+      message: `Your attendance for ${dayNameNow} (Day ${currentGameDay}) was recorded at ${timePart} in HR Hub.`
+    });
+  }, [attendanceRecords, currentGameDay, liveClockLabel, pushAgencyNotification, showTimedReaction]);
+
+  const playerGradeLevelNumber = resolvePlayerGradeLevel(
+    liveGradeLevel,
+    careerEligibility?.currentLevel
+  );
+
+  const handlePurchaseLifestyleItem = useCallback(
+    (item: LifestyleItem) => {
+      if (ownedLifestyleIds.includes(item.id)) return;
+      if (playerGradeLevelNumber < item.minLevel) {
+        showTimedReaction(
+          `${item.name} unlocks at L${item.minLevel} (${item.minGradeLabel}).`,
+          4000
+        );
+        return;
+      }
+      const balanceNow = liveWalletBalance ?? 0;
+      if (balanceNow < item.price) {
+        showTimedReaction(
+          `Insufficient funds for ${item.name} — need ${formatNaira(item.price - balanceNow)} more.`,
+          4200
+        );
+        return;
+      }
+
+      setLiveWalletBalance((prev) => Math.max(0, (prev ?? 0) - item.price));
+      agencySound.playPenalty();
+      setRewardBurst({
+        id: Date.now(),
+        amount: -item.price,
+        label: `Acquired ${item.name}`
+      });
+      setWalletPulse('debit');
+      if (rewardBurstTimerRef.current) clearTimeout(rewardBurstTimerRef.current);
+      rewardBurstTimerRef.current = setTimeout(() => {
+        setRewardBurst(null);
+        setWalletPulse(null);
+      }, 3600);
+
+      setOwnedLifestyleIds((prev) => {
+        const next = Array.from(new Set([...prev, item.id]));
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem('x3m_lifestyle_owned_v1', JSON.stringify(next));
+          } catch {
+            // Ignore storage quota issues
+          }
+        }
+        return next;
+      });
+
+      showTimedReaction(
+        `Congratulations! ${item.name} added to your Lifestyle collection (-${formatNaira(item.price)}).`,
+        4800
+      );
+      pushAgencyNotification({
+        type: 'SYSTEM',
+        title: `Lifestyle Upgrade · ${item.name}`,
+        message: `You purchased ${item.name} (${item.category}) for ${formatNaira(item.price)}.`
+      });
+    },
+    [
+      liveWalletBalance,
+      ownedLifestyleIds,
+      playerGradeLevelNumber,
+      pushAgencyNotification,
+      showTimedReaction
+    ]
+  );
+
+  const resolvedPlayerLead = resolveLeadForPlayer(jobTitle, assignedDesk.unitCode);
+  const pendingBriefsCount = pendingBriefs.filter((b) => b.status === 'pending').length;
+  const isOutOfOffice =
+    weekendStatus === 'out_of_office' ||
+    (isAfterHours && weekendStatus !== 'working' && weekendStatus !== 'voluntary_weekend');
+
+  const leaveCycleNow = Math.floor(currentGameDay / 45);
+  const isLeaveEligible = currentGameDay >= 45 && leaveCycleNow > lastLeaveCycle;
+  const daysUntilNextLeave = isLeaveEligible
+    ? 0
+    : Math.max(1, (Math.max(leaveCycleNow, lastLeaveCycle) + 1) * 45 - currentGameDay);
+
+  // Step 1 & 2: Fetch live promotion eligibility whenever HR Hub or Promotion modal opens
+  useEffect(() => {
+    if ((!careerDrawerOpen && !promotionModalOpen) || !hasEmployeeRecord) return;
+    let active = true;
+    setEligibilityLoading(true);
+    fetch('/api/career/eligibility')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data?.eligibility) return;
+        setCareerEligibility(data.eligibility);
+      })
+      .catch(() => { })
+      .finally(() => {
+        if (active) setEligibilityLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [careerDrawerOpen, promotionModalOpen, hasEmployeeRecord]);
+
+  // Regressive energy depletion if player has not gone on leave for a long time after the 45-day due date
+  useEffect(() => {
+    if (!hasEmployeeRecord || !isLeaveEligible) return;
+    const dueDay = (lastLeaveCycle + 1) * 45;
+    const daysOverdue = currentGameDay - dueDay;
+    if (daysOverdue <= 2) return;
+
+    const timer = setInterval(() => {
+      if (
+        weekendStatusRef.current === 'out_of_office' ||
+        weekendStatusRef.current === 'voluntary_weekend' ||
+        (isAfterHoursRef.current && weekendStatusRef.current !== 'working')
+      ) {
+        return;
+      }
+      // Regressive burnout: starts at -2 Energy/tick and scales up to -7 Energy/tick the longer leave is ignored
+      const drain = -Math.min(7, 2 + Math.floor((daysOverdue - 2) / 3));
+      adjustAttributes({ energy: drain, mentalHealth: -1 });
+      if (overdueLeaveWarnedCycleRef.current < leaveCycleNow) {
+        overdueLeaveWarnedCycleRef.current = leaveCycleNow;
+        showTimedReaction(
+          `Leave overdue by ${daysOverdue} days — energy is depleting faster! Apply for leave in HR Hub.`,
+          5400
+        );
+      }
+    }, 35000);
+
+    return () => clearInterval(timer);
+  }, [
+    adjustAttributes,
+    currentGameDay,
+    hasEmployeeRecord,
+    isLeaveEligible,
+    lastLeaveCycle,
+    leaveCycleNow,
+    showTimedReaction
+  ]);
+
+  const handleInboxAction = useCallback(
+    (action: 'attend_brainstorm' | 'go_review') => {
+      if (
+        weekendStatusRef.current === 'out_of_office' ||
+        (isAfterHoursRef.current &&
+          weekendStatusRef.current !== 'working' &&
+          weekendStatusRef.current !== 'voluntary_weekend')
+      ) {
+        showTimedReaction('You are currently out of the office.', 3500);
+        return;
+      }
+
+      dismissOtherPopups();
+      const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
+      const npc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
+      const standX = npc.position[0] + (npc.rotY < 0 ? -0.9 : 0.9);
+      const standZ = npc.position[2];
+      const faceYaw = Math.atan2(npc.position[0] - standX, npc.position[2] - standZ);
+
+      if (action === 'attend_brainstorm') {
+        if (brainstormReminderTimerRef.current) {
+          clearTimeout(brainstormReminderTimerRef.current);
+          brainstormReminderTimerRef.current = null;
+        }
+        if (brainstormMissTimerRef.current) {
+          clearTimeout(brainstormMissTimerRef.current);
+          brainstormMissTimerRef.current = null;
+        }
+        brainstormPenalizedRef.current = true;
+        applyWalletEvent('bu_brainstorm', 5000);
+        adjustAttributes({ creativity: 5, criticalThinking: 3, communication: 3, energy: -3 });
+        setBuAlignmentUnit(unitKey);
+        walkToSpot([standX, npc.position[1], standZ], faceYaw, 'bu_brainstorm_session');
+      } else {
+        if (reviewMissTimerRef.current) {
+          clearTimeout(reviewMissTimerRef.current);
+          reviewMissTimerRef.current = null;
+        }
+        reviewPenalizedRef.current = true;
+        walkToSpot([standX, npc.position[1], standZ], faceYaw, 'lead_work_review');
+      }
+    },
+    [adjustAttributes, applyWalletEvent, assignedDesk.unitCode, dismissOtherPopups, showTimedReaction, walkToSpot]
+  );
+
+  const handleMissedInboxSession = useCallback(
+    (kind: 'brainstorm' | 'review') => {
+      if (kind === 'brainstorm') {
+        if (!brainstormPenalizedRef.current) {
+          brainstormPenalizedRef.current = true;
+          applyWalletEvent('bu_brainstorm_miss', -5000);
+          showTimedReaction('Missed brainstorm session (-₦5,000 deducted).', 4500);
+        }
+      } else {
+        if (!reviewPenalizedRef.current) {
+          reviewPenalizedRef.current = true;
+          applyWalletEvent('work_review_miss', -5000);
+          showTimedReaction('Missed work review session (-₦5,000 deducted).', 4500);
+        }
+      }
+    },
+    [applyWalletEvent, showTimedReaction]
+  );
+
+  const handlePromotionCompleted = useCallback(
+    (result: PromotionResultDTO) => {
+      setPromotionModalOpen(false);
+      setLiveJobTitle(result.employee.jobRole.title);
+      setLiveGradeLevel(result.employee.jobRole.gradeLevel);
+      setLiveSalary(result.approvedSalary);
+      setLiveCareerHistories((prev) => [
+        {
+          id: result.careerHistory.id,
+          eventType: result.careerHistory.eventType,
+          roleTitleSnapshot: result.careerHistory.roleTitleSnapshot,
+          unitNameSnapshot: result.careerHistory.unitNameSnapshot,
+          salarySnapshot: result.careerHistory.salarySnapshot,
+          effectiveGameDay: result.careerHistory.effectiveGameDay,
+          notes: result.careerHistory.notes
+        },
+        ...prev
+      ]);
+
+      agencySound.playReward();
+      setRewardBurst({
+        id: Date.now(),
+        amount: result.approvedSalary,
+        label: `Promoted to ${result.employee.jobRole.title}!`
+      });
+      if (rewardBurstTimerRef.current) clearTimeout(rewardBurstTimerRef.current);
+      rewardBurstTimerRef.current = setTimeout(() => {
+        setRewardBurst(null);
+      }, 3800);
+
+      pushAgencyNotification({
+        type: 'HR_NOTICE',
+        title: `Promotion Confirmed · ${result.employee.jobRole.title}`,
+        message: `Congratulations! Your promotion to ${result.employee.jobRole.title} (${result.employee.jobRole.gradeLevel}) has been approved at ₦${result.approvedSalary.toLocaleString()}/month.`
+      });
+
+      showTimedReaction(
+        `Promoted to ${result.employee.jobRole.title} at ₦${result.approvedSalary.toLocaleString()}/mo!`,
+        5500
+      );
+
+      // Refresh eligibility for the next track level
+      fetch('/api/career/eligibility')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.eligibility) setCareerEligibility(data.eligibility);
+        })
+        .catch(() => { });
+    },
+    [pushAgencyNotification, showTimedReaction]
+  );
+
+  const handlePromotionRejected = useCallback(
+    (info: NegotiationRejectedDTO) => {
+      setPromotionModalOpen(false);
+      pushAgencyNotification({
+        type: 'HR_NOTICE',
+        title: `Offer Declined · ${info.targetRoleTitle}`,
+        message: `You declined HR's final offer of ₦${info.declinedOffer.toLocaleString()}/mo for ${info.targetRoleTitle}${info.targetGradeLevel ? ` (${info.targetGradeLevel})` : ''}. You remain at your current level (${liveJobTitle || 'Associate'}).`
+      });
+      showTimedReaction(
+        `Offer declined — you remain at ${liveJobTitle || 'your current role'} with no promotion.`,
+        4800
+      );
+    },
+    [liveJobTitle, pushAgencyNotification, showTimedReaction]
+  );
+
+  const toggleOfficeAudio = useCallback(() => {
+    const nextMuted = !audioMuted;
+    setAudioMuted(nextMuted);
+    agencySound.setMuted(nextMuted);
+    if (!nextMuted) {
+      agencySound.playClick();
+    }
+  }, [audioMuted]);
+
+  const startDeskRestAtSeat = useCallback(() => {
+    setSeatedState({
+      mode: 'resting',
+      seatPos: assignedDesk.seatPos,
+      seatRotY: assignedDesk.seatRotY,
+      standPos: assignedDesk.standPos
+    });
+    showTimedReaction('Resting your head on the desk for a quick recharge...', 7500);
+    if (deskBreakTimerRef.current) clearTimeout(deskBreakTimerRef.current);
+    deskBreakTimerRef.current = setTimeout(() => {
+      setSeatedState({
+        mode: 'sitting',
+        seatPos: assignedDesk.seatPos,
+        seatRotY: assignedDesk.seatRotY,
+        standPos: assignedDesk.standPos
+      });
+      agencySound.playRefresh();
+      adjustAttributes({ energy: 15, mentalHealth: 8 });
+      showTimedReaction('Refreshed and energized after your desk break! (+15 Energy)', 4200);
+    }, 7500);
+  }, [adjustAttributes, assignedDesk.seatPos, assignedDesk.seatRotY, assignedDesk.standPos, showTimedReaction]);
+
+  const handleConfirmWellnessAction = useCallback(
+    (action: WellnessActionKey) => {
+      dismissOtherPopups();
+
+      if (action === 'snooker') {
+        walkToSpot([-1.55, 0, -4.4], Math.PI / 2, 'play_snooker_wellness');
+        return;
+      }
+
+      if (action === 'drink_water') {
+        walkToSpot([0.66, 0, 4.9], Math.PI / 2, 'get_water_wellness');
+        return;
+      }
+
+      if (action === 'take_walk') {
+        setSeatedState(null);
+        setActiveProp(null);
+        setPreset('entrance');
+
+        // Build smooth path out of the office -> gate -> strolling down the road, around the car park & office environ
+        const startFrom = seatedState
+          ? new THREE.Vector3(...seatedState.standPos)
+          : playerPosRef.current.clone();
+        const toGate = findOfficePath(startFrom, new THREE.Vector3(-17.4, 0, 5.4));
+        const roadStartZ = 5.4;
+        const routeVariant = Math.floor(Math.random() * 3);
+        const roadLoopPoints: THREE.Vector3[] =
+          routeVariant === 0
+            ? [
+              // Route A: Down the Lagos road -> south apron beside the car park -> along the front of the car park -> back to gate
+              new THREE.Vector3(-20.4, 0, roadStartZ),
+              new THREE.Vector3(-20.8, 0, 12.2),
+              new THREE.Vector3(-18.2, 0, 16.4),
+              new THREE.Vector3(-11.4, 0, 16.6),
+              new THREE.Vector3(-2.0, 0, 16.4),
+              new THREE.Vector3(-1.4, 0, 11.2),
+              new THREE.Vector3(-10.8, 0, 10.6),
+              new THREE.Vector3(-18.4, 0, 11.2),
+              new THREE.Vector3(-20.4, 0, 5.4)
+            ]
+            : routeVariant === 1
+              ? [
+                // Route B: North down the road -> past the Danfo -> loop south to the car park -> back to gate
+                new THREE.Vector3(-20.4, 0, roadStartZ),
+                new THREE.Vector3(-20.6, 0, -5.8),
+                new THREE.Vector3(-21.6, 0, -4.6),
+                new THREE.Vector3(-21.2, 0, 14.2),
+                new THREE.Vector3(-12.2, 0, 16.5),
+                new THREE.Vector3(-4.2, 0, 16.5),
+                new THREE.Vector3(-10.6, 0, 11.2),
+                new THREE.Vector3(-20.2, 0, 8.2),
+                new THREE.Vector3(-20.2, 0, 5.4)
+              ]
+              : [
+                // Route C: Car park & immediate south apron loop -> down the road -> back to gate
+                new THREE.Vector3(-20.2, 0, roadStartZ),
+                new THREE.Vector3(-18.2, 0, 11.5),
+                new THREE.Vector3(-11.2, 0, 10.8),
+                new THREE.Vector3(-1.8, 0, 10.8),
+                new THREE.Vector3(-1.8, 0, 16.4),
+                new THREE.Vector3(-11.5, 0, 16.4),
+                new THREE.Vector3(-20.6, 0, 13.8),
+                new THREE.Vector3(-21.0, 0, -3.5),
+                new THREE.Vector3(-20.2, 0, 5.4)
+              ];
+
+        const fullWalkPath = [
+          ...(toGate.valid && toGate.path.length > 0 ? toGate.path : [startFrom]),
+          ...roadLoopPoints
+        ];
+
+        pendingActionRef.current = 'outdoor_walk';
+        moveSeqRef.current += 1;
+        setMoveCommand({
+          id: moveSeqRef.current,
+          path: fullWalkPath,
+          destination: fullWalkPath[fullWalkPath.length - 1],
+          targetRotY: Math.PI / 2
+        });
+        setFollowPlayer(true);
+
+        // Max 90-second walk tracked purely by the floating loading bar above the character (no timer text)
+        const walkDurationMs = 75000 + Math.floor(Math.random() * 15000); // 75s - 90s max
+        const walkStartedAt = Date.now();
+        setWalkLoadingProgress(0.02);
+        if (outdoorWalkIntervalRef.current) clearInterval(outdoorWalkIntervalRef.current);
+        outdoorWalkIntervalRef.current = setInterval(() => {
+          const ratio = Math.min(1, (Date.now() - walkStartedAt) / walkDurationMs);
+          setWalkLoadingProgress(ratio);
+          if (ratio >= 1) {
+            if (outdoorWalkIntervalRef.current) {
+              clearInterval(outdoorWalkIntervalRef.current);
+              outdoorWalkIntervalRef.current = null;
+            }
+            setWalkLoadingProgress(null);
+            dismissOtherPopups('walk_complete');
+            agencySound.playPopup();
+            setWalkCompleteModalOpen(true);
+          }
+        }, 250);
+      }
+    },
+    [
+      assignedDesk.deskPos,
+      assignedDesk.seatRotY,
+      assignedDesk.standPos,
+      dismissOtherPopups,
+      seatedState,
+      startDeskRestAtSeat,
+      walkToSpot
+    ]
+  );
+
+  const handleReturnFromWalk = useCallback(() => {
+    setWalkCompleteModalOpen(false);
+    setWalkLoadingProgress(null);
+    if (outdoorWalkIntervalRef.current) {
+      clearInterval(outdoorWalkIntervalRef.current);
+      outdoorWalkIntervalRef.current = null;
+    }
+    // Returning from an outdoor walk is NOT first entry of the day
+    enteredBuildingRef.current = true;
+    firedEventsRef.current.add('welcome_reception');
+    firstBUArrivalDoneRef.current = true;
+    setIsFirstBUArrival(false);
+    agencySound.playRefresh();
+    adjustAttributes({ energy: 15, mentalHealth: 8 });
+    showTimedReaction('Refreshed from your outdoor walk! Heading back to your desk (+15 Energy).', 4800);
+
+    // Walk smoothly from road -> compound gate -> Reception -> BU seat
+    const fromGate = findOfficePath(
+      new THREE.Vector3(-17.4, 0, 5.4),
+      new THREE.Vector3(...assignedDesk.standPos)
+    );
+    const returnPath = [
+      playerPosRef.current.clone(),
+      new THREE.Vector3(-17.4, 0, 5.4),
+      ...(fromGate.valid && fromGate.path.length > 0
+        ? fromGate.path
+        : [new THREE.Vector3(...assignedDesk.standPos)])
+    ];
+    pendingActionRef.current = 'arrive_seat';
+    moveSeqRef.current += 1;
+    setMoveCommand({
+      id: moveSeqRef.current,
+      path: returnPath,
+      destination: returnPath[returnPath.length - 1],
+      targetRotY: assignedDesk.seatRotY
+    });
+    setFollowPlayer(true);
+  }, [adjustAttributes, assignedDesk.seatRotY, assignedDesk.standPos, showTimedReaction]);
+
+  const handleSubmitLeaveApplication = useCallback(
+    (leaveType: string, days: 2 | 5 | 7, note: string) => {
+      const cycle = Math.max(1, Math.floor(currentGameDay / 45));
+      setLastLeaveCycle(cycle);
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('x3m_last_leave_cycle_45', String(cycle));
+        window.localStorage.setItem('x3m_leave_deferred_cycle_45', String(cycle));
+      }
+      setLeaveModalOpen(false);
+      setLeavePromptOpen(false);
+      const energyGain = days === 7 ? 75 : days === 5 ? 55 : 35;
+      const mentalGain = days === 7 ? 40 : days === 5 ? 30 : 18;
+      adjustAttributes({ energy: energyGain, mentalHealth: mentalGain });
+      pushAgencyNotification({
+        type: 'HR_NOTICE',
+        title: `Leave Approved · ${days} Days (${leaveType})`,
+        message: `Your ${days}-day ${leaveType} has been approved by ${resolvedPlayerLead.name}.${note ? ` Handover note: "${note}"` : ''}`
+      });
+      showTimedReaction(
+        `${days}-day leave approved! Energy +${energyGain} & Mental Health +${mentalGain} restored.`,
+        5200
+      );
+    },
+    [adjustAttributes, currentGameDay, pushAgencyNotification, resolvedPlayerLead.name, showTimedReaction]
+  );
+
+  const handleDeferLeavePrompt = useCallback(() => {
+    const cycle = Math.max(1, Math.floor(currentGameDay / 45));
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('x3m_leave_deferred_cycle_45', String(cycle));
+    }
+    setLeavePromptOpen(false);
+    showTimedReaction(
+      'No problem — your 45-day leave stays open in HR Hub whenever you are ready.',
+      4200
+    );
+  }, [currentGameDay, showTimedReaction]);
 
   return (
     <div className="fixed inset-0 w-full h-full overflow-hidden bg-[#141820] select-none">
@@ -1657,19 +4740,122 @@ export function X3MOfficeScene({
             <Lightformer intensity={0.6} position={[0, 12, -8]} scale={[14, 4, 1]} color="#FFFFFF" />
           </Environment>
 
-          <ExteriorEnvironment />
-          <OfficeArchitecture />
-          <ReceptionArea doorOpenRef={doorOpenRef} />
-          <BusinessUnitsAndHub />
-
-          <OfficePlayerCharacter
-            unitCode={unitCode}
-            shouldWalkIn={shouldWalkIn}
-            walkKey={walkKey}
-            appearance={appearance}
-            onWalkProgress={handleWalkProgress}
-            onArrive={handleArriveAtBU}
+          <group onClick={handleSceneClick}>
+            <ExteriorEnvironment />
+            <OfficeArchitecture />
+            <ReceptionArea doorOpenRef={doorOpenRef} onSelectObject={handleSelectInteractiveObject} />
+            <BusinessUnitsAndHub
+              onSelectObject={handleSelectInteractiveObject}
+              snookerShotNonce={snookerShotNonce}
+            />
+          </group>
+          <OfficeNPCs
+            talkingNpcId={colleagueSpeech?.npc.id ?? null}
+            activeTalker={
+              colleagueSpeech
+                ? {
+                  id: colleagueSpeech.npc.id,
+                  name: colleagueSpeech.npc.name,
+                  role: colleagueSpeech.npc.role
+                }
+                : null
+            }
+            passingGreeting={passingGreeting}
+            tgitGatheringActive={tgitGatheringActive}
+            buAlignmentUnit={buAlignmentUnit}
+            playerUnitCode={assignedDesk.unitCode}
+            playerJobTitle={jobTitle}
+            weekendChillMode={weekendStatus === 'voluntary_weekend'}
           />
+          <CreativeDirectorWalkbyNPC active={cdWalkingActive} deskPos={assignedDesk.deskPos} />
+          <SteveBabaekoWalkbyNPC active={ceoWalkingActive} anchorPos={ceoAnchorPos} />
+          <DeskMealPlate3D deskPos={assignedDesk.deskPos} mealType={mealOnDesk} />
+          <ChowdeckDeliveryScene3D visible={chowdeckArrived} />
+          <AssignedDeskIndicator3D deskPos={assignedDesk.deskPos} seatPos={assignedDesk.seatPos} />
+          <DestinationMarker3D marker={destMarker} />
+
+          {/* Statutory Floating Seat Actions ("Sit down", "Get to work", "Gist") when in close radius */}
+          {clockReady &&
+            !isOutOfOffice &&
+            weekendStatus !== 'pending' &&
+            !briefsModalOpen &&
+            !careerDrawerOpen &&
+            nearAssignedSeat &&
+            !seatDockAutoHidden &&
+            !shouldWalkIn &&
+            !colleagueSpeech &&
+            !activeObjectPopup &&
+            !activeEvent &&
+            !dockContext && (
+              <Html
+                position={[
+                  assignedDesk.deskPos[0],
+                  assignedDesk.deskPos[1] + 2.25,
+                  assignedDesk.deskPos[2]
+                ]}
+                center
+                zIndexRange={[32, 0]}
+              >
+                <FloatingSeatDock
+                  isSeatedOrTyping={Boolean(seatedState)}
+                  isFirstResumptionArrival={isFirstBUArrival}
+                  hideGist={weekendStatus === 'voluntary_weekend'}
+                  onAction={handleDockAction}
+                />
+              </Html>
+            )}
+
+          {/* Character-Anchored Pop-Ups (Breakfast, Lunch, Get Back to Work) */}
+          {activeEvent &&
+            isCharacterAnchoredEvent(activeEvent.id) &&
+            !colleagueSpeech &&
+            !briefsModalOpen &&
+            !careerDrawerOpen &&
+            weekendStatus !== 'pending' && (
+              <Html position={charPopupPos} center zIndexRange={[38, 0]}>
+                <FloatingCharacterEventCard
+                  event={activeEvent}
+                  onSelect={handleEncounterChoice}
+                  onDismiss={() => setActiveEvent(null)}
+                />
+              </Html>
+            )}
+
+          {activeObjectPopup &&
+            !briefsModalOpen &&
+            !careerDrawerOpen &&
+            !colleagueSpeech &&
+            !activeEvent &&
+            weekendStatus !== 'pending' && (
+              <Html position={activeObjectPopup.pos} center zIndexRange={[35, 0]}>
+                <FloatingObjectDock
+                  objectKey={activeObjectPopup.key}
+                  onSelect={handleObjectAction}
+                  onClose={() => setActiveObjectPopup(null)}
+                />
+              </Html>
+            )}
+
+          {clockReady && !isOutOfOffice && (
+            <OfficePlayerCharacter
+              unitCode={unitCode}
+              shouldWalkIn={shouldWalkIn}
+              walkKey={walkKey}
+              moveCommand={moveCommand}
+              seatedState={seatedState}
+              activeProp={activeProp}
+              walkLoadingProgress={walkLoadingProgress}
+              appearance={appearance}
+              playerPosRef={playerPosRef}
+              joystickRef={joystickRef}
+              onWalkProgress={handleWalkProgress}
+              onArrive={handleArriveAtBU}
+              onDestinationReached={handleDestinationReached}
+              onManualMoveStart={handleManualMoveStart}
+              onManualMoveStop={handleManualMoveStop}
+              onFirstMove={handleFirstMove}
+            />
+          )}
 
           <ContactShadows
             frames={1}
@@ -1691,7 +4877,14 @@ export function X3MOfficeScene({
             minPolarAngle={0.26}
             maxPolarAngle={1.24}
           />
-          <CameraController preset={preset} moveNonce={cameraMoveNonce} controlsRef={controlsRef} />
+          <CameraController
+            preset={preset}
+            moveNonce={cameraMoveNonce}
+            followPlayer={followPlayer}
+            playerPosRef={playerPosRef}
+            controlsRef={controlsRef}
+            onFollowInterrupt={handleFollowInterrupt}
+          />
         </Canvas>
       )}
 
@@ -1702,18 +4895,23 @@ export function X3MOfficeScene({
         <div className="flex items-center justify-between gap-2 sm:gap-3">
           {/* Left: Player Identity + Grade + Employment Status */}
           <div className="pointer-events-auto flex items-center gap-2 sm:gap-3 px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-2xl bg-[#11151E]/88 backdrop-blur-xl border border-white/15 shadow-elevation-3 min-w-0">
-            <div className="shrink-0 hidden xs:block sm:block">
+            <Link
+              href="/"
+              aria-label="Return to Home"
+              title="Return to Home"
+              className="shrink-0 flex items-center hover:opacity-85 transition-opacity cursor-pointer"
+            >
               <BrandLogo size="sm" variant="light" />
-            </div>
+            </Link>
             <div className="h-6 sm:h-7 w-px bg-white/15 hidden sm:block" />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5 sm:gap-2">
                 <span className="text-xs sm:text-sm font-display font-bold text-white truncate max-w-[110px] sm:max-w-none">
                   {playerName || 'X3M Associate'}
                 </span>
-                {gradeLevel && (
+                {liveGradeLevel && (
                   <Badge variant="primary" size="sm">
-                    {gradeLevel}
+                    {liveGradeLevel}
                   </Badge>
                 )}
                 {employmentStatus && (
@@ -1732,50 +4930,135 @@ export function X3MOfficeScene({
             </div>
           </div>
 
-          {/* Center (Desktop): Live Clock, Salary & Wallet Pill */}
-          <div className="pointer-events-auto hidden md:flex items-center gap-3 px-4 py-2 rounded-2xl bg-[#11151E]/88 backdrop-blur-xl border border-white/15 shadow-elevation-3 text-xs font-body text-white">
-            <div className="flex items-center gap-1.5 text-white/80">
-              <Clock className="w-3.5 h-3.5 text-amber-400" />
-              <span>{liveClockLabel}</span>
+          {/* Center (Desktop): Live Clock, Salary & Wallet Pill + Centered Status Oval */}
+          <div className="pointer-events-none hidden md:flex flex-col items-center gap-1.5">
+            <div className="pointer-events-auto flex items-center gap-3 px-4 py-2 rounded-2xl bg-[#11151E]/88 backdrop-blur-xl border border-white/15 shadow-elevation-3 text-xs font-body text-white">
+              <div className="flex items-center gap-1.5 text-white/80">
+                <Clock className="w-3.5 h-3.5 text-amber-400" />
+                <span>{liveClockLabel}</span>
+              </div>
+              {typeof salary === 'number' && (
+                <>
+                  <div className="h-4 w-px bg-white/15" />
+                  <div>
+                    <span className="text-white/55 mr-1">Salary:</span>
+                    <span className="font-display font-bold text-amber-300">
+                      ₦{salary.toLocaleString()}/mo
+                    </span>
+                  </div>
+                </>
+              )}
+              {typeof liveWalletBalance === 'number' && (
+                <>
+                  <div className="h-4 w-px bg-white/15" />
+                  <div
+                    className={`transition-all duration-300 ${walletPulse === 'credit'
+                        ? 'scale-110 drop-shadow-[0_0_12px_rgba(16,185,129,0.85)]'
+                        : walletPulse === 'debit'
+                          ? 'scale-95 drop-shadow-[0_0_12px_rgba(244,63,94,0.85)]'
+                          : ''
+                      }`}
+                  >
+                    <span className="text-white/55 mr-1">Wallet:</span>
+                    <span
+                      className={`font-display font-bold transition-colors duration-300 ${walletPulse === 'debit' ? 'text-rose-400' : 'text-emerald-400'
+                        }`}
+                    >
+                      ₦{liveWalletBalance.toLocaleString()}
+                    </span>
+                  </div>
+                </>
+              )}
             </div>
-            {typeof salary === 'number' && (
-              <>
-                <div className="h-4 w-px bg-white/15" />
-                <div>
-                  <span className="text-white/55 mr-1">Salary:</span>
-                  <span className="font-display font-bold text-amber-300">
-                    ₦{salary.toLocaleString()}/mo
-                  </span>
-                </div>
-              </>
+
+            {/* Status Oval anchored to the exact horizontal center of Time, Salary & Wallet */}
+            {weekendStatus === 'working' && (
+              <div className="pointer-events-auto flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#11151E]/92 backdrop-blur-xl border border-amber-400/45 shadow-elevation-3 text-white">
+                <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                <span className="text-[11px] font-display font-bold tracking-wide text-amber-200 whitespace-nowrap">
+                  Working on Weekend · {weekendDayName}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissOtherPopups('briefs');
+                    setBriefsModalOpen(true);
+                  }}
+                  className="ml-1 px-2.5 py-0.5 rounded-full bg-brand-red hover:bg-brand-red/90 text-white text-[10px] font-display font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Briefs ({pendingBriefsCount})
+                </button>
+              </div>
             )}
-            {typeof liveWalletBalance === 'number' && (
-              <>
-                <div className="h-4 w-px bg-white/15" />
-                <div>
-                  <span className="text-white/55 mr-1">Wallet:</span>
-                  <span className="font-display font-bold text-emerald-400">
-                    ₦{liveWalletBalance.toLocaleString()}
-                  </span>
-                </div>
-              </>
+
+            {weekendStatus === 'voluntary_weekend' && (
+              <div className="pointer-events-auto flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#11151E]/92 backdrop-blur-xl border border-emerald-400/45 shadow-elevation-3 text-white">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                <span className="text-[11px] font-display font-bold tracking-wide text-emerald-200 whitespace-nowrap">
+                  Weekend · In the Office
+                </span>
+              </div>
+            )}
+
+            {isOutOfOffice && (
+              <div className="pointer-events-auto flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#11151E]/92 backdrop-blur-xl border border-indigo-400/45 shadow-elevation-3 text-white">
+                <span className="w-2 h-2 rounded-full bg-indigo-400 shrink-0" />
+                <span className="text-[11px] font-display font-bold tracking-wide text-indigo-200 whitespace-nowrap">
+                  Out of office - Closed for the day
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    dismissOtherPopups('briefs');
+                    setBriefsModalOpen(true);
+                  }}
+                  className="ml-1 px-2.5 py-0.5 rounded-full bg-brand-red hover:bg-brand-red/90 text-white text-[10px] font-display font-bold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Briefs ({pendingBriefsCount})
+                </button>
+              </div>
             )}
           </div>
 
-          {/* Right: Career/History Drawer Toggle, Email Inbox (Offer Letter), Sign Out */}
+          {/* Right: Sound Toggle, Career/History Drawer Toggle, Email Inbox, Sign Out */}
           <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             <button
               type="button"
-              onClick={() => setCareerDrawerOpen((o) => !o)}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-full bg-[#11151E]/88 hover:bg-[#1E2433] backdrop-blur-xl border border-white/15 text-xs font-display font-bold text-white transition-colors shadow-elevation-2 cursor-pointer"
-              aria-label="Agency Hub"
+              onClick={toggleOfficeAudio}
+              aria-label={audioMuted ? 'Unmute Game Sound' : 'Mute Game Sound'}
+              title={audioMuted ? 'Enable Game Sound' : 'Mute Game Sound'}
+              className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#11151E]/88 hover:bg-[#1E2433] backdrop-blur-xl border border-white/15 text-white transition-colors shadow-elevation-2 cursor-pointer"
             >
-              <History className="w-3.5 h-3.5 text-amber-400" />
-              <span className="hidden sm:inline">Agency Hub</span>
-              <span className="sm:hidden">Hub</span>
+              {audioMuted ? (
+                <VolumeX className="w-4 h-4 text-white/55" />
+              ) : (
+                <Volume2 className="w-4 h-4 text-amber-400" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCareerDrawerOpen((o) => {
+                  const next = !o;
+                  if (next) dismissOtherPopups('career');
+                  return next;
+                });
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-full bg-[#11151E]/88 hover:bg-[#1E2433] backdrop-blur-xl border border-white/15 text-xs font-display font-bold text-white transition-colors shadow-elevation-2 cursor-pointer"
+              aria-label="HR Hub"
+            >
+              <Users className="w-3.5 h-3.5 text-amber-400" />
+              <span className="hidden sm:inline">HR Hub</span>
+              <span className="sm:hidden">HR</span>
             </button>
 
-            <NotificationCenter initialNotifications={initialNotifications} />
+            <NotificationCenter
+              initialNotifications={initialNotifications}
+              incomingNotification={incomingNotification}
+              onOpenInbox={() => dismissOtherPopups('preserve_speech')}
+              onActionFromNotification={(action) => handleInboxAction(action)}
+              onMissedSessionExpired={(kind) => handleMissedInboxSession(kind)}
+            />
             <LogoutButton className="!px-2.5 sm:!px-3 !text-xs whitespace-nowrap" />
           </div>
         </div>
@@ -1799,6 +5082,50 @@ export function X3MOfficeScene({
             )}
           </div>
         </div>
+        {/* Second Header Row: Left = Energy & Core Attributes + Weekday Check-In | Right = Lifestyle (under HR Hub, Inbox & Sign Out) */}
+        <div className="flex items-start justify-between gap-2.5 flex-wrap">
+          <div className="flex items-start justify-start gap-2.5 flex-wrap">
+            <PlayerAttributesHUD attributes={attributes} />
+            {clockReady && !isOutOfOffice && !isWeekendNow && (
+              <button
+                type="button"
+                onClick={todayAttendance ? undefined : handleCheckIn}
+                disabled={Boolean(todayAttendance)}
+                className={`pointer-events-auto inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl backdrop-blur-xl border text-[11px] font-display font-bold shadow-elevation-2 transition-all whitespace-nowrap ${
+                  todayAttendance
+                    ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200 cursor-default'
+                    : 'bg-brand-red hover:bg-brand-red/90 border-white/20 text-white active:scale-[0.97] cursor-pointer'
+                }`}
+                title={
+                  todayAttendance
+                    ? `Checked in (${todayAttendance.status} · ${todayAttendance.checkedInAt})`
+                    : 'Check in for today’s weekday attendance'
+                }
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{todayAttendance ? 'Checked In' : 'Check In'}</span>
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              dismissOtherPopups('lifestyle');
+              setLifestyleOpen(true);
+            }}
+            className="pointer-events-auto inline-flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-[#11151E]/88 hover:bg-[#1E2433] backdrop-blur-xl border border-white/15 hover:border-amber-400/45 text-white text-xs font-display font-bold shadow-elevation-3 transition-all cursor-pointer active:scale-[0.98] shrink-0"
+            title="Lifestyle & Upgrades (Gadgets, Fashion & Vehicles)"
+          >
+            <ShoppingBag className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <span>Lifestyle</span>
+            {ownedLifestyleIds.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-display font-bold leading-none">
+                {ownedLifestyleIds.length}
+              </span>
+            )}
+          </button>
+        </div>
       </header>
 
       {/* =====================================================================
@@ -1806,16 +5133,16 @@ export function X3MOfficeScene({
           ===================================================================== */}
       {careerDrawerOpen && (
         <aside
-          aria-label="Agency Career Dashboard"
-          className="fixed top-24 sm:top-20 left-3 right-3 sm:left-auto sm:right-4 z-30 w-auto sm:w-[calc(100vw-2rem)] sm:max-w-md max-h-[calc(100vh-8.5rem)] sm:max-h-[calc(100vh-7rem)] overflow-y-auto rounded-2xl bg-surface text-foreground border border-outline-variant/60 shadow-elevation-5 p-4 sm:p-5 space-y-4 animate-in fade-in slide-in-from-right-4 duration-200"
+          aria-label="HR Hub"
+          className="fixed top-24 sm:top-20 left-3 right-3 sm:left-auto sm:right-4 z-30 w-auto sm:w-[calc(100vw-2rem)] sm:max-w-md max-h-[calc(100vh-13.5rem)] sm:max-h-[calc(100vh-14.5rem)] overflow-y-auto rounded-2xl bg-surface text-foreground border border-outline-variant/60 shadow-elevation-5 p-3.5 sm:p-4 space-y-2.5 animate-in fade-in slide-in-from-right-4 duration-200"
         >
-          <div className="flex items-center justify-between pb-3 border-b border-outline-variant/50">
-            <div>
-              <h2 className="text-base font-display font-extrabold text-foreground">
+          <div className="flex items-center justify-between pb-2 border-b border-outline-variant/50">
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-display font-extrabold text-foreground truncate">
                 {playerName || 'Employee Record'}
               </h2>
-              <p className="text-xs text-surface-foreground/70 font-body">
-                {[jobTitle || 'X3M Ideas HQ', unitName ? `${unitName} (${unitCode})` : unitCode]
+              <p className="text-[11px] text-surface-foreground/70 font-body truncate">
+                {[liveJobTitle || 'X3M Ideas HQ', unitName ? `${unitName} (${unitCode})` : unitCode]
                   .filter(Boolean)
                   .join(' · ')}
               </p>
@@ -1823,55 +5150,55 @@ export function X3MOfficeScene({
             <button
               type="button"
               onClick={() => setCareerDrawerOpen(false)}
-              aria-label="Close Agency Hub"
-              className="w-8 h-8 rounded-full bg-surface-container hover:bg-surface-container-high flex items-center justify-center cursor-pointer"
+              aria-label="Close HR Hub"
+              className="w-7 h-7 rounded-full bg-surface-container hover:bg-surface-container-high flex items-center justify-center cursor-pointer shrink-0"
             >
-              <X className="w-4 h-4" />
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          {/* Career Summary Grid (No Salary Band shown) */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="p-3.5 rounded-xl bg-surface-container-low border border-outline-variant/50">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-surface-foreground/60 font-heading">
-                <Briefcase className="w-3.5 h-3.5 text-primary" />
+          {/* Compact Career Summary Grid + Employment Status */}
+          <div className="grid grid-cols-2 gap-2">
+            <div className="p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/50">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-surface-foreground/60 font-heading">
+                <Briefcase className="w-3 h-3 text-primary" />
                 <span>Career Track</span>
               </div>
-              <div className="text-sm font-bold font-heading text-foreground mt-1">
+              <div className="text-xs sm:text-sm font-bold font-heading text-foreground mt-0.5 truncate">
                 {trackName || 'Agency Track'}
               </div>
-              {gradeLevel && (
-                <div className="mt-1.5">
-                  <Badge variant="primary" size="sm">{gradeLevel}</Badge>
+              {liveGradeLevel && (
+                <div className="mt-1">
+                  <Badge variant="primary" size="sm">{liveGradeLevel}</Badge>
                 </div>
               )}
             </div>
 
-            <div className="p-3.5 rounded-xl bg-surface-container-low border border-outline-variant/50">
-              <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-surface-foreground/60 font-heading">
-                <TrendingUp className="w-3.5 h-3.5 text-success" />
-                <span>Starting Game Salary</span>
+            <div className="p-2.5 rounded-xl bg-surface-container-low border border-outline-variant/50">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-surface-foreground/60 font-heading">
+                <TrendingUp className="w-3 h-3 text-success" />
+                <span>Salary &amp; Wallet</span>
               </div>
-              <div className="text-sm font-bold font-heading text-foreground mt-1">
-                ₦{(salary ?? 150000).toLocaleString()}/mo
+              <div className="text-xs sm:text-sm font-bold font-heading text-foreground mt-0.5">
+                ₦{(liveSalary ?? 150000).toLocaleString()}/mo
               </div>
               {typeof liveWalletBalance === 'number' && (
-                <div className="text-[11px] text-surface-foreground/65 mt-1 font-body">
+                <div className="text-[11px] text-surface-foreground/65 mt-0.5 font-body">
                   Wallet: ₦{liveWalletBalance.toLocaleString()}
                 </div>
               )}
             </div>
           </div>
 
-          {/* Employment Status */}
-          <div className="p-3.5 rounded-xl bg-surface-container-low border border-outline-variant/50 flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-success" />
-              <span className="text-xs font-semibold uppercase tracking-wider text-surface-foreground/70 font-heading">
-                Employment Status
+          {/* Compact Employment Status */}
+          <div className="px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/50 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-success" />
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-surface-foreground/70 font-heading">
+                Status
               </span>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <Badge variant="success" size="sm">{employmentStatus || 'ACTIVE'}</Badge>
               {typeof performanceScore === 'number' && (
                 <Badge variant="default" size="sm">Score: {Math.round(performanceScore)}%</Badge>
@@ -1879,54 +5206,417 @@ export function X3MOfficeScene({
             </div>
           </div>
 
-          {/* Career History */}
-          <div>
-            <h3 className="text-xs font-display font-bold uppercase tracking-wider text-surface-foreground/70 mb-2">
-              Career History
-            </h3>
-            {careerHistories.length === 0 ? (
-              <p className="text-xs text-surface-foreground/60 font-body">No career history yet.</p>
+          {/* Daily Attendance Check-In Row */}
+          <div className="px-3 py-2 rounded-xl bg-surface-container-low border border-outline-variant/50 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle2
+                className={`w-4 h-4 shrink-0 ${todayAttendance ? 'text-emerald-500' : 'text-amber-500'
+                  }`}
+              />
+              <div className="min-w-0">
+                <div className="text-[11px] font-display font-bold text-foreground leading-tight">
+                  Attendance
+                </div>
+                <div className="text-[10px] font-body text-surface-foreground/65 truncate">
+                  {todayAttendance
+                    ? `${todayAttendance.status} · ${todayAttendance.checkedInAt}`
+                    : `${attendanceRecords.length} day${attendanceRecords.length === 1 ? '' : 's'} logged`}
+                </div>
+              </div>
+            </div>
+            {todayAttendance ? (
+              <Badge variant="success" size="sm">
+                Checked In
+              </Badge>
+            ) : isWeekendNow ? (
+              <Badge variant="default" size="sm">
+                Weekdays Only
+              </Badge>
             ) : (
-              <div className="space-y-2">
-                {careerHistories.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="p-3 rounded-xl bg-surface-container/60 border border-outline-variant/40 flex items-start justify-between gap-2"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <Badge variant="info" size="sm">{entry.eventType}</Badge>
-                        <span className="text-xs font-semibold font-heading text-foreground">
-                          {entry.roleTitleSnapshot}
-                        </span>
+              <button
+                type="button"
+                onClick={handleCheckIn}
+                className="px-3 py-1 rounded-lg bg-brand-red hover:bg-brand-red/90 active:scale-[0.98] text-white text-[11px] font-display font-bold transition-all cursor-pointer shrink-0 shadow-sm"
+              >
+                Check In
+              </button>
+            )}
+          </div>
+
+          {/* Quick Actions: Briefs & Leave side-by-side + Career Promotion */}
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  dismissOtherPopups('briefs');
+                  setBriefsModalOpen(true);
+                }}
+                className="p-2.5 rounded-xl bg-brand-red/10 hover:bg-brand-red/15 border border-brand-red/30 flex flex-col items-start gap-1.5 transition-colors cursor-pointer text-left"
+              >
+                <div className="w-full flex items-center justify-between gap-1">
+                  <Briefcase className="w-3.5 h-3.5 text-brand-red shrink-0" />
+                  <Badge variant="warning" size="sm">
+                    {pendingBriefs.filter((b) => b.status === 'pending').length} Pending
+                  </Badge>
+                </div>
+                <span className="text-[11px] font-display font-bold text-foreground leading-tight">
+                  Client Briefs
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  dismissOtherPopups('leave');
+                  setLeaveModalOpen(true);
+                }}
+                className="p-2.5 rounded-xl bg-emerald-500/10 hover:bg-emerald-500/15 border border-emerald-500/30 flex flex-col items-start gap-1.5 transition-colors cursor-pointer text-left"
+              >
+                <div className="w-full flex items-center justify-between gap-1">
+                  <CalendarCheck2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <Badge variant={isLeaveEligible ? 'success' : 'default'} size="sm">
+                    {isLeaveEligible ? 'Eligible' : `In ${daysUntilNextLeave}d`}
+                  </Badge>
+                </div>
+                <span className="text-[11px] font-display font-bold text-foreground leading-tight">
+                  Leave (45d)
+                </span>
+              </button>
+            </div>
+
+            {/* Step 1 & 2: Career Promotion & Salary Negotiation Entry Card */}
+            <button
+              type="button"
+              onClick={() => {
+                dismissOtherPopups('promotion');
+                setPromotionModalOpen(true);
+              }}
+              className="w-full p-2.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/15 border border-amber-500/30 space-y-1 text-left transition-colors cursor-pointer"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <TrendingUp className="w-4 h-4 text-amber-500 shrink-0" />
+                  <span className="text-xs font-display font-bold text-foreground truncate">
+                    Career Promotion &amp; Salary Negotiation
+                  </span>
+                </div>
+                <Badge
+                  variant={
+                    eligibilityLoading
+                      ? 'default'
+                      : careerEligibility?.isEligible
+                        ? 'success'
+                        : careerEligibility && careerEligibility.nextLevel === null
+                          ? 'info'
+                          : 'warning'
+                  }
+                  size="sm"
+                >
+                  {eligibilityLoading
+                    ? 'Checking...'
+                    : careerEligibility?.isEligible
+                      ? 'Eligible Now'
+                      : careerEligibility && careerEligibility.nextLevel === null
+                        ? 'Max Level'
+                        : 'In Progress'}
+                </Badge>
+              </div>
+              <div className="text-[11px] text-surface-foreground/75 font-body">
+                Current: <span className="font-semibold text-foreground">{liveJobTitle || 'Associate'}</span>
+                {liveGradeLevel ? ` (${liveGradeLevel})` : ''}
+                {careerEligibility?.summary ? ` · ${careerEligibility.summary}` : ''}
+              </div>
+            </button>
+          </div>
+
+          {/* Collapsible Attendance Log Dropdown */}
+          <div className="rounded-xl bg-surface-container-low border border-outline-variant/50 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setAttendanceLogOpen((o) => !o)}
+              aria-expanded={attendanceLogOpen}
+              className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-surface-container transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-display font-bold uppercase tracking-wider text-surface-foreground/75">
+                  Attendance Log
+                </span>
+                <Badge variant="default" size="sm">
+                  {attendanceRecords.length}
+                </Badge>
+              </div>
+              {attendanceLogOpen ? (
+                <ChevronUp className="w-4 h-4 text-surface-foreground/65 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-surface-foreground/65 shrink-0" />
+              )}
+            </button>
+
+            {attendanceLogOpen && (
+              <div className="px-3 pb-3 pt-1.5 border-t border-outline-variant/40">
+                {attendanceRecords.length === 0 ? (
+                  <p className="text-xs text-surface-foreground/60 font-body">
+                    No check-ins recorded yet. Tap &ldquo;Check In&rdquo; above to log today&apos;s attendance.
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-36 overflow-y-auto pr-1">
+                    {attendanceRecords.map((rec) => (
+                      <div
+                        key={rec.dayKey}
+                        className="flex items-center justify-between gap-2 text-[11px] font-body"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-foreground">{rec.dayName}</span>
+                          <span className="text-surface-foreground/60"> · Day {rec.gameDay}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-surface-foreground/65">{rec.checkedInAt}</span>
+                          <Badge
+                            variant={
+                              rec.status === 'On Time'
+                                ? 'success'
+                                : rec.status === 'Late'
+                                  ? 'warning'
+                                  : 'info'
+                            }
+                            size="sm"
+                          >
+                            {rec.status}
+                          </Badge>
+                        </div>
                       </div>
-                      {entry.notes && (
-                        <p className="text-[11px] text-surface-foreground/70 mt-1 font-body">
-                          {entry.notes}
-                        </p>
-                      )}
-                    </div>
-                    <div className="text-right text-[11px] text-surface-foreground/70 font-body shrink-0">
-                      <div className="font-semibold text-foreground">
-                        ₦{entry.salarySnapshot.toLocaleString()}/mo
-                      </div>
-                      <div>
-                        {entry.unitNameSnapshot.replace(/^Business Unit\s+/i, 'BU')} · Day{' '}
-                        {entry.effectiveGameDay}
-                      </div>
-                    </div>
+                    ))}
                   </div>
-                ))}
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Collapsible Career History Timeline Dropdown */}
+          <div className="rounded-xl bg-surface-container-low border border-outline-variant/50 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setCareerHistoryOpen((o) => !o)}
+              aria-expanded={careerHistoryOpen}
+              className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-surface-container transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-display font-bold uppercase tracking-wider text-surface-foreground/75">
+                  Career History Timeline
+                </span>
+                <Badge variant="default" size="sm">
+                  {liveCareerHistories.length}
+                </Badge>
+              </div>
+              {careerHistoryOpen ? (
+                <ChevronUp className="w-4 h-4 text-surface-foreground/65 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-surface-foreground/65 shrink-0" />
+              )}
+            </button>
+
+            {careerHistoryOpen && (
+              <div className="px-3 pb-3 pt-1 border-t border-outline-variant/40">
+                {liveCareerHistories.length === 0 ? (
+                  <p className="text-xs text-surface-foreground/60 font-body">
+                    No career history yet.
+                  </p>
+                ) : (
+                  <div className="relative pl-3.5 border-l-2 border-primary/35 space-y-2.5 max-h-40 overflow-y-auto pr-1">
+                    {liveCareerHistories.map((entry) => (
+                      <div key={entry.id} className="relative">
+                        <span className="absolute -left-[19px] top-1.5 w-2.5 h-2.5 rounded-full bg-primary border-2 border-surface" />
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <Badge variant="info" size="sm">
+                                {entry.eventType}
+                              </Badge>
+                              <span className="text-xs font-semibold font-heading text-foreground">
+                                {entry.roleTitleSnapshot}
+                              </span>
+                            </div>
+                            {entry.notes && (
+                              <p className="text-[11px] text-surface-foreground/70 mt-0.5 font-body">
+                                {entry.notes}
+                              </p>
+                            )}
+                          </div>
+                          <div className="text-right text-[11px] text-surface-foreground/70 font-body shrink-0">
+                            <div className="font-semibold text-foreground">
+                              ₦{entry.salarySnapshot.toLocaleString()}/mo
+                            </div>
+                            <div>
+                              {entry.unitNameSnapshot.replace(/^Business Unit\s+/i, 'BU')} · Day{' '}
+                              {entry.effectiveGameDay}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
         </aside>
       )}
 
+      {/* First-Movement & Occasional Top-Center Navigation/Action Hint (positioned cleanly below Weekend Shift / Out-of-Office pill so they never overlap) */}
+      {showMoveTip &&
+        weekendStatus !== 'pending' &&
+        !briefsModalOpen &&
+        !careerDrawerOpen &&
+        !activeEvent &&
+        !colleagueSpeech &&
+        !activeObjectPopup &&
+        !dockContext && (
+          <div
+            role="status"
+            className={`pointer-events-none fixed ${weekendStatus === 'working' || isOutOfOffice
+                ? 'top-[8.6rem] sm:top-[7.8rem]'
+                : 'top-[5.8rem] md:top-[4.75rem]'
+              } left-1/2 -translate-x-1/2 z-30 max-w-[92vw] px-4 py-2 rounded-full bg-[#0B0F19]/92 backdrop-blur-xl border border-amber-400/35 text-[11px] sm:text-xs font-display font-semibold text-white text-center shadow-elevation-4 animate-in fade-in slide-in-from-top-2 duration-200`}
+          >
+            {moveTipText}
+          </div>
+        )}
+
       {/* =====================================================================
-          9-5 INTERACTIVE AGENCY POPUPS (COFFEE, BREAKFAST, CD PASSING, ETC.)
+          COLLEAGUE SPEECH BOX (WHEN GISTING WITH BU COLLEAGUE NPC)
           ===================================================================== */}
-      <AgencyDailyEncounters ready={encountersReady} triggerSignal={encounterTrigger} />
+      {colleagueSpeech && (
+        <div
+          role="dialog"
+          aria-label={`Conversation with ${colleagueSpeech.npc.name}`}
+          className="pointer-events-auto fixed top-[6.8rem] sm:top-20 right-3 sm:right-6 z-40 w-[calc(100vw-1.5rem)] sm:w-full max-w-sm rounded-2xl bg-[#131722]/95 backdrop-blur-xl border border-rose-400/35 p-4 shadow-2xl animate-in fade-in slide-in-from-top-2 duration-200"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="text-xs font-display font-bold text-white">
+                {colleagueSpeech.npc.name}
+              </div>
+              <div className="text-[10px] font-display font-semibold uppercase tracking-wider text-amber-400">
+                {colleagueSpeech.npc.role}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setColleagueSpeech(null);
+                setBuAlignmentUnit(null);
+              }}
+              aria-label="Close conversation"
+              className="text-white/50 hover:text-white transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="mt-2.5 space-y-2">
+            {colleagueSpeech.turns
+              .slice(colleagueSpeech.step * 2, colleagueSpeech.step * 2 + 2)
+              .map((turn, idx) => (
+                <div
+                  key={idx}
+                  className={`rounded-xl px-3 py-2 text-xs font-body leading-relaxed ${turn.speaker === 'player'
+                    ? 'bg-white/[0.08] text-amber-200 border border-white/10'
+                    : 'bg-rose-500/15 text-white/95 border border-rose-400/25'
+                    }`}
+                >
+                  <span className="block text-[9px] font-display font-bold uppercase tracking-wider opacity-75 mb-0.5">
+                    {turn.speaker === 'player' ? playerName || 'You' : colleagueSpeech.npc.name}
+                  </span>
+                  {turn.text}
+                </div>
+              ))}
+          </div>
+          <div className="mt-3 flex items-center gap-2">
+            {(colleagueSpeech.step + 1) * 2 < colleagueSpeech.turns.length && (
+              <button
+                type="button"
+                onClick={() =>
+                  setColleagueSpeech((prev) => (prev ? { ...prev, step: prev.step + 1 } : null))
+                }
+                className="px-3 py-1.5 rounded-xl bg-brand-gradient-primary text-white text-[11px] font-display font-bold cursor-pointer shadow-sm"
+              >
+                Continue
+              </button>
+            )}
+            {colleagueSpeech.isBuAlignmentHuddle ? (
+              <button
+                type="button"
+                onClick={finishBuAlignmentHuddle}
+                className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#11151E] text-[11px] font-display font-bold cursor-pointer shadow-sm"
+              >
+                Finish alignment
+              </button>
+            ) : colleagueSpeech.showReturnToSeat ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setColleagueSpeech(null);
+                  setBuAlignmentUnit(null);
+                  setSeatDockAutoHidden(false);
+                  walkToSpot(assignedDesk.standPos, assignedDesk.seatRotY, 'arrive_seat');
+                }}
+                className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-[#11151E] text-[11px] font-display font-bold cursor-pointer shadow-sm"
+              >
+                Return to my seat
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setColleagueSpeech(null);
+                }}
+                className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white/85 text-[11px] font-display font-semibold cursor-pointer"
+              >
+                Wrap up
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          CIRCULAR AREA ACTION DOCK + TRANSLUCENT DIRECTION JOYSTICK
+          ===================================================================== */}
+      {!colleagueSpeech && (
+        <AreaActionDock
+          context={dockContext}
+          isSeatedOrTyping={Boolean(seatedState)}
+          isFirstResumptionArrival={isFirstBUArrival}
+          reactionText={dockReaction}
+          onAction={handleDockAction}
+          onClose={() => {
+            setDockContext(null);
+            setDockReaction(null);
+            setIsFirstBUArrival(false);
+          }}
+        />
+      )}
+
+      {!isOutOfOffice && (
+        <VirtualJoystick vectorRef={joystickRef} onEngage={handleFirstMove} />
+      )}
+
+      {/* =====================================================================
+          ORGANIC TIMED & RANDOM OFFICE POPUPS (NON-CHARACTER-ANCHORED)
+          ===================================================================== */}
+      {!dockContext &&
+        !colleagueSpeech &&
+        !briefsModalOpen &&
+        !careerDrawerOpen &&
+        !activeObjectPopup &&
+        weekendStatus !== 'pending' &&
+        (!activeEvent || !isCharacterAnchoredEvent(activeEvent.id)) && (
+          <AgencyDailyEncounters
+            activeEvent={activeEvent}
+            onOptionSelected={handleEncounterChoice}
+            onDismiss={() => setActiveEvent(null)}
+          />
+        )}
 
       {/* =====================================================================
           DESKTOP BOTTOM CAMERA PRESETS
@@ -1943,11 +5633,10 @@ export function X3MOfficeScene({
               key={key}
               type="button"
               onClick={() => selectPreset(key)}
-              className={`px-3 py-1.5 rounded-full text-xs font-display font-bold whitespace-nowrap transition-all cursor-pointer ${
-                active
-                  ? 'bg-brand-gradient-primary text-white shadow-elevation-2'
-                  : 'text-white/85 hover:text-white hover:bg-white/15'
-              }`}
+              className={`px-3 py-1.5 rounded-full text-xs font-display font-bold whitespace-nowrap transition-all cursor-pointer ${active
+                ? 'bg-brand-gradient-primary text-white shadow-elevation-2'
+                : 'text-white/85 hover:text-white hover:bg-white/15'
+                }`}
             >
               {CAMERA_PRESETS[key].label}
             </button>
@@ -1985,11 +5674,10 @@ export function X3MOfficeScene({
                 type="button"
                 role="menuitem"
                 onClick={() => selectPreset('overview')}
-                className={`w-full px-3 py-2 rounded-xl text-xs font-display font-bold text-left flex items-center justify-between transition-all cursor-pointer ${
-                  preset === 'overview'
-                    ? 'bg-brand-gradient-primary text-white shadow-elevation-1'
-                    : 'bg-white/10 text-white hover:bg-white/15'
-                }`}
+                className={`w-full px-3 py-2 rounded-xl text-xs font-display font-bold text-left flex items-center justify-between transition-all cursor-pointer ${preset === 'overview'
+                  ? 'bg-brand-gradient-primary text-white shadow-elevation-1'
+                  : 'bg-white/10 text-white hover:bg-white/15'
+                  }`}
               >
                 <span>{CAMERA_PRESETS.overview.label}</span>
                 <span className="text-[10px] opacity-80">Full View</span>
@@ -2005,11 +5693,10 @@ export function X3MOfficeScene({
                       type="button"
                       role="menuitem"
                       onClick={() => selectPreset(key)}
-                      className={`px-2.5 py-2 rounded-xl text-xs font-display font-bold text-left truncate transition-all cursor-pointer ${
-                        active
-                          ? 'bg-brand-gradient-primary text-white shadow-elevation-1'
-                          : 'bg-white/[0.06] text-white/85 hover:bg-white/15'
-                      }`}
+                      className={`px-2.5 py-2 rounded-xl text-xs font-display font-bold text-left truncate transition-all cursor-pointer ${active
+                        ? 'bg-brand-gradient-primary text-white shadow-elevation-1'
+                        : 'bg-white/[0.06] text-white/85 hover:bg-white/15'
+                        }`}
                     >
                       {CAMERA_PRESETS[key].label}
                     </button>
@@ -2050,6 +5737,189 @@ export function X3MOfficeScene({
           </button>
         </div>
       </nav>
+
+      {/* =====================================================================
+          WEEKEND CLIENT WORK MODAL (TOP OF SCREEN ON SATURDAY / SUNDAY)
+          ===================================================================== */}
+      {weekendStatus === 'pending' && (
+        <WeekendWorkModal
+          dayName={weekendDayName}
+          leadName={resolvedPlayerLead.name}
+          leadRole={resolvedPlayerLead.role}
+          unitCode={assignedDesk.unitCode}
+          onAgree={() => handleWeekendDecision('agree')}
+          onRefuse={() => handleWeekendDecision('refuse')}
+        />
+      )}
+
+      {/* Mobile-Only Top-Center Oval Status Pills (Desktop renders them directly centered under Time, Salary & Wallet) */}
+      {weekendStatus === 'working' && (
+        <div className="md:hidden fixed top-[5.6rem] left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#11151E]/92 backdrop-blur-xl border border-amber-400/45 shadow-elevation-3 text-white">
+          <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0" />
+          <span className="text-[11px] font-display font-bold tracking-wide text-amber-200 whitespace-nowrap">
+            Working on Weekend · {weekendDayName}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              dismissOtherPopups('briefs');
+              setBriefsModalOpen(true);
+            }}
+            className="ml-1 px-2.5 py-0.5 rounded-full bg-brand-red hover:bg-brand-red/90 text-white text-[10px] font-display font-bold transition-colors cursor-pointer whitespace-nowrap"
+          >
+            Briefs ({pendingBriefsCount})
+          </button>
+        </div>
+      )}
+
+      {/* Top-Center Oval Status Pill: Voluntary Weekend Visit (Mobile only) */}
+      {weekendStatus === 'voluntary_weekend' && (
+        <div className="md:hidden fixed top-[5.6rem] left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#11151E]/92 backdrop-blur-xl border border-emerald-400/45 shadow-elevation-3 text-white">
+          <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+          <span className="text-[11px] font-display font-bold tracking-wide text-emerald-200 whitespace-nowrap">
+            Weekend · In the Office
+          </span>
+        </div>
+      )}
+
+      {/* Left-Hand-Side Chill Weekend Card ("It's the weekend" / "Go to the office") */}
+      {weekendChillAvailable &&
+        weekendStatus !== 'voluntary_weekend' &&
+        weekendStatus !== 'working' &&
+        weekendStatus !== 'pending' &&
+        !briefsModalOpen &&
+        !careerDrawerOpen &&
+        !promotionModalOpen &&
+        !lifestyleOpen &&
+        !leaveModalOpen && (
+          <div className="fixed left-4 sm:left-6 bottom-24 sm:bottom-28 z-30 w-[235px] sm:w-[250px] p-4 rounded-2xl bg-[#11151E]/92 backdrop-blur-xl border border-white/15 shadow-elevation-3 text-white">
+            <p className="text-[10px] font-display font-bold uppercase tracking-[0.14em] text-amber-300/90">
+              {weekendDayName}
+            </p>
+            <h3 className="mt-1 text-base font-display font-extrabold tracking-tight text-white">
+              It&apos;s the weekend
+            </h3>
+            <p className="mt-1 text-[11px] leading-relaxed text-white/65">
+              Out of the office right now. Rest up, or drop by the office anytime on your own terms.
+            </p>
+            <button
+              type="button"
+              onClick={handleGoToOfficeWeekend}
+              className="mt-3 w-full py-2 px-3 rounded-xl bg-brand-red hover:bg-brand-red/90 active:scale-[0.98] text-white text-xs font-display font-bold tracking-wide transition-all cursor-pointer shadow-sm"
+            >
+              Go to the office
+            </button>
+          </div>
+        )}
+
+      {isOutOfOffice && (
+        <div className="md:hidden fixed top-[5.6rem] left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#11151E]/92 backdrop-blur-xl border border-indigo-400/45 shadow-elevation-3 text-white">
+          <span className="w-2 h-2 rounded-full bg-indigo-400 shrink-0" />
+          <span className="text-[11px] font-display font-bold tracking-wide text-indigo-200 whitespace-nowrap">
+            Out of office - Closed for the day
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              dismissOtherPopups('briefs');
+              setBriefsModalOpen(true);
+            }}
+            className="ml-1 px-2.5 py-0.5 rounded-full bg-brand-red hover:bg-brand-red/90 text-white text-[10px] font-display font-bold transition-colors cursor-pointer whitespace-nowrap"
+          >
+            Briefs ({pendingBriefsCount})
+          </button>
+        </div>
+      )}
+
+      {/* Pending Client Briefs Modal (Accessible In-Office or Out-of-Office on Weekends) */}
+      {briefsModalOpen && (
+        <PendingBriefsModal
+          briefs={pendingBriefs}
+          careerTrack={trackName || jobTitle || 'X3M Creative'}
+          onClose={() => setBriefsModalOpen(false)}
+          onSubmitBrief={handleSubmitPendingBrief}
+        />
+      )}
+
+      {/* Sensual Animated Money Reward Burst Overlay */}
+      <RewardBurstOverlay burst={rewardBurst} />
+
+      {/* Bottom-Right Wellness Quick Dock (Play Snooker, Take a Break, Take a Walk) */}
+      <WellnessQuickDock
+        disabled={
+          isOutOfOffice ||
+          weekendStatus === 'pending' ||
+          typeof walkLoadingProgress === 'number'
+        }
+        onSelect={(action) => {
+          dismissOtherPopups('preserve_speech');
+          setWellnessModalAction(action);
+        }}
+      />
+
+      {/* Wellness Action Confirmation Modal */}
+      {wellnessModalAction && (
+        <WellnessActionModal
+          action={wellnessModalAction}
+          onConfirm={handleConfirmWellnessAction}
+          onClose={() => setWellnessModalAction(null)}
+        />
+      )}
+
+      {/* Outdoor Walk Complete Modal ("Head back to the office") */}
+      {walkCompleteModalOpen && <ReturnFromWalkModal onReturn={handleReturnFromWalk} />}
+
+      {/* 45-Day Leave Milestone Prompt ("Apply for Leave" or "Not Ready for Leave") */}
+      {leavePromptOpen && !leaveModalOpen && weekendStatus !== 'pending' && (
+        <LeaveEligibilityPromptModal
+          currentDay={currentGameDay}
+          onApplyNow={() => {
+            dismissOtherPopups('leave');
+            setLeaveModalOpen(true);
+          }}
+          onNotReady={handleDeferLeavePrompt}
+        />
+      )}
+
+      {/* 45-Day Leave Application Modal (2 / 5 / 7 Days) */}
+      {leaveModalOpen && (
+        <LeaveApplicationModal
+          currentDay={currentGameDay}
+          eligible={isLeaveEligible}
+          daysUntilNext={daysUntilNextLeave}
+          leadName={resolvedPlayerLead.name}
+          onSubmit={handleSubmitLeaveApplication}
+          onClose={() => setLeaveModalOpen(false)}
+        />
+      )}
+
+      {/* Career Promotion & Interactive Salary Negotiation Modal */}
+      {promotionModalOpen && (
+        <CareerPromotionModal
+          currentRoleTitle={liveJobTitle || 'Associate'}
+          currentGradeLevel={liveGradeLevel || 'Ignite'}
+          currentSalary={liveSalary ?? 150000}
+          eligibility={careerEligibility}
+          loading={eligibilityLoading}
+          pendingMandatoryBriefsCount={pendingBriefsCount}
+          attendancePercent={attendancePercent}
+          onPromoted={handlePromotionCompleted}
+          onRejected={handlePromotionRejected}
+          onClose={() => setPromotionModalOpen(false)}
+        />
+      )}
+
+      {/* Lifestyle & Upgrades Store Modal */}
+      {lifestyleOpen && (
+        <LifestyleModal
+          playerLevel={playerGradeLevelNumber}
+          gradeLabel={liveGradeLevel || 'Ignite'}
+          walletBalance={liveWalletBalance ?? 0}
+          ownedIds={ownedLifestyleIds}
+          onPurchase={handlePurchaseLifestyleItem}
+          onClose={() => setLifestyleOpen(false)}
+        />
+      )}
     </div>
   );
 }

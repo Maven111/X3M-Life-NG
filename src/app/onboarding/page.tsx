@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { Button, Alert, Badge, BrandLogo } from '@/components/ui';
 import { PulsatingXBackground } from '@/components/ui/PulsatingXBackground';
+import { SteppingInLoader } from '@/components/ui/SteppingInLoader';
 import { LogoutButton } from '@/components/auth/LogoutButton';
 import {
   ACCESSORY_OPTIONS,
@@ -48,7 +49,11 @@ import {
   type SkinToneValue,
   type TopKeyValue
 } from '@/config/character-options';
-import { CharacterStudioFBX, type FBXStudioAnim } from '@/components/onboarding/CharacterStudioFBX';
+import {
+  CharacterStudioFBX,
+  preloadCharacterBundle,
+  type FBXStudioAnim
+} from '@/components/onboarding/CharacterStudioFBX';
 import {
   AccessoryVisual,
   BottomVisual,
@@ -161,6 +166,7 @@ export default function OnboardingPage() {
   const [studioMounted, setStudioMounted] = useState(false);
 
   useEffect(() => {
+    preloadCharacterBundle();
     setStudioMounted(true);
   }, []);
 
@@ -337,29 +343,11 @@ export default function OnboardingPage() {
 
   if (loadingOptions) {
     return (
-      <div className="relative min-h-screen w-full overflow-hidden flex items-center justify-center bg-brand-charcoal text-brand-white p-6">
-        {/* Signature X3M Lagos Studio Ambient Glow matching onboarding theme */}
-        <div
-          className="pointer-events-none fixed inset-0"
-          style={{
-            background:
-              'radial-gradient(ellipse 68% 52% at 14% 12%, rgba(211,47,47,0.34) 0%, transparent 65%), radial-gradient(ellipse 60% 50% at 88% 18%, rgba(249,168,37,0.22) 0%, transparent 60%), radial-gradient(ellipse 65% 48% at 50% 96%, rgba(183,28,28,0.24) 0%, transparent 65%)'
-          }}
-          aria-hidden="true"
-        />
-        <PulsatingXBackground variant="dark" />
-        <div className="relative z-10 text-center space-y-3 max-w-md">
-          <div className="w-10 h-10 mx-auto border-4 border-brand-white/20 border-t-primary rounded-full animate-spin" />
-          <div className="space-y-1">
-            <h1 className="text-xl sm:text-2xl font-display font-extrabold tracking-tight text-brand-white">
-              Stepping into X3M Ideas
-            </h1>
-            <p className="text-sm font-body text-brand-white/80">
-              1st Cannes Lion Winner in Nigeria &amp; Africa
-            </p>
-          </div>
-        </div>
-      </div>
+      <SteppingInLoader
+        headline="Stepping into X3M Ideas"
+        subline="1st Cannes Lion Winner in Nigeria & Africa"
+        statusLabel="Preparing character studio..."
+      />
     );
   }
 

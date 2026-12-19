@@ -448,13 +448,12 @@ The game uses a server-controlled accelerated clock.
 
 The agreed time model is:
 
-- 1 real minute = 2 in-game minutes.
-- 1 in-game hour = 30 real minutes.
-- An 8-hour working shift, from 9 AM to 5 PM, takes 4 real hours.
-- A complete 24-hour in-game calendar day takes 12 real hours.
-- A 7-day in-game week takes 3.5 real days.
-- A 30-day in-game month takes 15 real days.
-- A 365-day in-game year takes approximately 182.5 real days.
+- Working hours: **8:00 AM to 5:30 PM** (9.5 in-game hours = 570 in-game minutes).
+- Workday time acceleration: **x1.5** (`1 real minute = 1.5 in-game minutes`, so the 8:00 AM – 5:30 PM workday takes **380 real minutes / 6 hours 20 minutes**).
+- Out-of-work overnight time (5:30 PM to 8:00 AM = 870 in-game minutes): compressed into **45 real minutes** (2,700 real seconds).
+- A complete 24-hour in-game calendar day takes **7 hours 5 minutes** in real time (425 real minutes).
+- A 7-day in-game week takes ~2.07 real days.
+- A 30-day in-game month takes ~8.85 real days.
 
 The game clock continues outside office hours and on weekends.
 
