@@ -43,6 +43,36 @@ const EVENT_LEDGER_SPECS: Record<string, OfficeEventLedgerSpec> = {
     direction: TransactionDirection.DEBIT,
     type: TransactionType.ADJUSTMENT,
     description: 'Missed TGIT Agency Session Deduction'
+  },
+  weekend_work_agree: {
+    amount: 20000,
+    direction: TransactionDirection.CREDIT,
+    type: TransactionType.EVENT_REWARD,
+    description: 'Weekend Client Request Delivery Bonus'
+  },
+  weekend_work_refuse: {
+    amount: 10000,
+    direction: TransactionDirection.DEBIT,
+    type: TransactionType.ADJUSTMENT,
+    description: 'Declined Weekend Client Request Deduction'
+  },
+  weekend_work_miss: {
+    amount: 20000,
+    direction: TransactionDirection.DEBIT,
+    type: TransactionType.ADJUSTMENT,
+    description: 'Missed Urgent Weekend Work Call Deduction'
+  },
+  bu_brainstorm_miss: {
+    amount: 5000,
+    direction: TransactionDirection.DEBIT,
+    type: TransactionType.ADJUSTMENT,
+    description: 'Missed or Ignored BU Brainstorm Session Deduction'
+  },
+  work_review_miss: {
+    amount: 5000,
+    direction: TransactionDirection.DEBIT,
+    type: TransactionType.ADJUSTMENT,
+    description: 'Missed or Ignored Lead Work Review Deduction'
   }
 };
 

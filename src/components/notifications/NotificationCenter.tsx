@@ -12,11 +12,23 @@ import type {
 export interface NotificationCenterProps {
   initialNotifications: NotificationItemDTO[];
   incomingNotification?: NotificationItemDTO | null;
+  onOpenInbox?: () => void;
+  onActionFromNotification?: (
+    action: 'attend_brainstorm' | 'go_review',
+    notification: NotificationItemDTO
+  ) => void;
+  onMissedSessionExpired?: (
+    kind: 'brainstorm' | 'review',
+    notification: NotificationItemDTO
+  ) => void;
 }
 
 export function NotificationCenter({
   initialNotifications,
-  incomingNotification = null
+  incomingNotification = null,
+  onOpenInbox,
+  onActionFromNotification,
+  onMissedSessionExpired
 }: NotificationCenterProps) {
   const [notifications, setNotifications] = useState<NotificationItemDTO[]>(initialNotifications);
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -24,8 +36,42 @@ export function NotificationCenter({
     initialNotifications.some((n) => n.type === 'OFFER_LETTER' && !n.isRead)
   );
   const [activeLetter, setActiveLetter] = useState<NotificationItemDTO | null>(null);
+  const [actedIds, setActedIds] = useState<Record<string, boolean>>({});
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const dropdownRef = useRef<HTMLDivElement>(null);
   const lastIncomingIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!activeLetter) return;
+    setNowMs(Date.now());
+    const t = setInterval(() => setNowMs(Date.now()), 10000);
+    return () => clearInterval(t);
+  }, [activeLetter]);
+
+  // Trigger wallet deduction once if an un-attended Brainstorm or Review notification expires past 5 mins
+  useEffect(() => {
+    if (!activeLetter || activeLetter.type === 'OFFER_LETTER') return;
+    const p = activeLetter.payload;
+    if (p && 'kind' in p && p.kind === 'QUERY') return;
+    const isBrainstorm = /brainstorm/i.test(activeLetter.title);
+    const isReview = /work review|review session/i.test(activeLetter.title);
+    if (!isBrainstorm && !isReview) return;
+    if (actedIds[activeLetter.id]) return;
+
+    const createdMs = new Date(activeLetter.createdAt).getTime();
+    if (!Number.isFinite(createdMs)) return;
+    if (nowMs - createdMs > 5 * 60 * 1000) {
+      const storageKey = `x3m_missed_notif_penalized_${activeLetter.id}`;
+      const alreadyPenalized =
+        typeof window !== 'undefined' && window.localStorage.getItem(storageKey) === '1';
+      if (!alreadyPenalized) {
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(storageKey, '1');
+        }
+        onMissedSessionExpired?.(isBrainstorm ? 'brainstorm' : 'review', activeLetter);
+      }
+    }
+  }, [activeLetter, actedIds, nowMs, onMissedSessionExpired]);
 
   useEffect(() => {
     if (!incomingNotification || incomingNotification.id === lastIncomingIdRef.current) return;
@@ -47,6 +93,23 @@ export function NotificationCenter({
 
   const unreadCount = notifications.filter((n) => !n.isRead).length;
   const unreadOffer = notifications.find((n) => n.type === 'OFFER_LETTER' && !n.isRead) ?? null;
+
+  const formatReceivedTime = (iso: string) => {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    const now = new Date();
+    const sameDay =
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate();
+    const timeStr = d.toLocaleTimeString('en-US', {
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+    if (sameDay) return `Today, ${timeStr}`;
+    const dateStr = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    return `${dateStr}, ${timeStr}`;
+  };
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -75,6 +138,24 @@ export function NotificationCenter({
     }
   };
 
+  const markAllNotificationsRead = async () => {
+    if (unreadCount === 0) return;
+    const nowIso = new Date().toISOString();
+    const hasServerUnread = notifications.some(
+      (n) => !n.isRead && !n.id.startsWith('fallback-')
+    );
+    setNotifications((prev) =>
+      prev.map((n) => (n.isRead ? n : { ...n, isRead: true, readAt: n.readAt ?? nowIso }))
+    );
+    setShowEntryPopup(false);
+    if (!hasServerUnread) return;
+    try {
+      await fetch('/api/notifications/read-all', { method: 'PATCH' });
+    } catch (err) {
+      console.error('[NotificationCenter] Failed to mark all notifications read:', err);
+    }
+  };
+
   const handleOpenNotification = (notification: NotificationItemDTO) => {
     setDropdownOpen(false);
     setShowEntryPopup(false);
@@ -100,9 +181,14 @@ export function NotificationCenter({
       <div className="relative" ref={dropdownRef}>
         <button
           type="button"
-          onClick={() => setDropdownOpen((open) => !open)}
-          aria-label="Agency Email Inbox"
-          title="Agency Email & Offer Letter"
+          onClick={() => {
+            setDropdownOpen((open) => {
+              if (!open) onOpenInbox?.();
+              return !open;
+            });
+          }}
+          aria-label="My inbox"
+          title="My inbox & Offer Letter"
           className="relative flex items-center justify-center w-9 h-9 sm:w-10 sm:h-10 rounded-full border border-outline-variant/60 bg-surface-container/60 hover:bg-surface-container transition-colors text-foreground cursor-pointer"
         >
           <Mail className="w-5 h-5" />
@@ -119,7 +205,7 @@ export function NotificationCenter({
               <div className="flex items-center gap-2">
                 <Mail className="w-4 h-4 text-primary" />
                 <span className="text-sm font-display font-bold text-foreground">
-                  Agency Inbox
+                  My inbox
                 </span>
                 {unreadCount > 0 && (
                   <Badge variant="primary" size="sm">
@@ -127,14 +213,25 @@ export function NotificationCenter({
                   </Badge>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setDropdownOpen(false)}
-                className="text-surface-foreground/60 hover:text-foreground cursor-pointer"
-                aria-label="Close agency inbox"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-2">
+                {unreadCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void markAllNotificationsRead()}
+                    className="text-[11px] font-display font-bold text-primary hover:text-primary/80 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    Mark all read
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDropdownOpen(false)}
+                  className="text-surface-foreground/60 hover:text-foreground cursor-pointer"
+                  aria-label="Close my inbox"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="max-h-80 overflow-y-auto divide-y divide-outline-variant/40">
@@ -175,9 +272,14 @@ export function NotificationCenter({
                       <p className="text-xs text-surface-foreground/75 mt-0.5 line-clamp-2 font-body">
                         {n.message}
                       </p>
-                      <span className="inline-block text-[10px] font-semibold text-primary mt-1.5">
-                        {n.type === 'OFFER_LETTER' ? 'Open Offer Letter →' : 'View details →'}
-                      </span>
+                      <div className="mt-1.5 flex items-center justify-between gap-2">
+                        <span className="inline-block text-[10px] font-semibold text-primary">
+                          {n.type === 'OFFER_LETTER' ? 'Open Offer Letter →' : 'View details →'}
+                        </span>
+                        <span className="text-[10px] font-body text-surface-foreground/55 whitespace-nowrap">
+                          {formatReceivedTime(n.createdAt)}
+                        </span>
+                      </div>
                     </div>
                   </button>
                 ))
@@ -289,6 +391,9 @@ export function NotificationCenter({
                     : activeLetter.title}
                 </h2>
                 <div className="mt-3 h-px w-20 bg-brand-gradient-primary rounded-full" />
+                <div className="mt-2 text-[11px] font-body text-[#6B7280]">
+                  Received {formatReceivedTime(activeLetter.createdAt)}
+                </div>
               </div>
 
               {/* Official Brand Letter Copy (Query or Offer Letter) */}
@@ -391,7 +496,54 @@ export function NotificationCenter({
                 <p className="mt-6 text-sm font-body text-[#374151]">{activeLetter.message}</p>
               )}
 
-              <div className="mt-6 flex justify-end">
+              <div className="mt-6 flex flex-wrap items-center justify-end gap-2.5">
+                {(() => {
+                  const isSpecialPayload = Boolean(queryPayload || offerPayload);
+                  const isBrainstormNotif =
+                    !isSpecialPayload && /brainstorm/i.test(activeLetter.title);
+                  const isReviewNotif =
+                    !isSpecialPayload && /work review|review session/i.test(activeLetter.title);
+                  if (!isBrainstormNotif && !isReviewNotif) return null;
+
+                  const createdMs = new Date(activeLetter.createdAt).getTime();
+                  const elapsedMs = Number.isFinite(createdMs) ? Math.max(0, nowMs - createdMs) : 0;
+                  const withinFiveMins = elapsedMs <= 5 * 60 * 1000;
+                  const alreadyActed = Boolean(actedIds[activeLetter.id]);
+
+                  if (withinFiveMins && !alreadyActed) {
+                    return (
+                      <Button
+                        type="button"
+                        onClick={() => {
+                          setActedIds((prev) => ({ ...prev, [activeLetter.id]: true }));
+                          const targetAction = isBrainstormNotif ? 'attend_brainstorm' : 'go_review';
+                          const targetNotif = activeLetter;
+                          setActiveLetter(null);
+                          onActionFromNotification?.(targetAction, targetNotif);
+                        }}
+                      >
+                        {isBrainstormNotif ? 'Attend Brainstorm' : 'Go for Review'}
+                      </Button>
+                    );
+                  }
+
+                  if (!withinFiveMins && !alreadyActed) {
+                    return (
+                      <button
+                        type="button"
+                        disabled
+                        aria-disabled="true"
+                        className="px-4 py-2 rounded-full bg-[#F3F4F6] text-[#6B7280] border border-[#D1D5DB] text-xs font-display font-bold cursor-not-allowed select-none"
+                      >
+                        {isBrainstormNotif
+                          ? 'You missed the brainstorm session'
+                          : 'You missed the review session'}
+                      </button>
+                    );
+                  }
+
+                  return null;
+                })()}
                 <Button type="button" onClick={() => setActiveLetter(null)}>
                   Acknowledge &amp; Continue
                 </Button>

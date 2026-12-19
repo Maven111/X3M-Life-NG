@@ -22,9 +22,9 @@ export type OfficeZoneKey =
   | 'gate';
 
 export const NAV_CELL_SIZE = 0.35;
-export const NAV_MIN_X = -18.8;
+export const NAV_MIN_X = -23.5;
 export const NAV_MAX_X = 12.8;
-export const NAV_MIN_Z = -9.2;
+export const NAV_MIN_Z = -9.5;
 export const NAV_MAX_Z = 19.2;
 
 export const NAV_COLS = Math.ceil((NAV_MAX_X - NAV_MIN_X) / NAV_CELL_SIZE);
@@ -64,8 +64,34 @@ const WALKABLE_ZONES: Rect2D[] = [
   // 5. BU3 -> BU4 Lead-In Road & Short Entry Stairs
   { minX: 5.35, maxX: 7.05, minZ: 8.3, maxZ: 12.6 },
   // 6. BU4 Side Break-Away Elevated Floor (y = 0.48)
-  { minX: 2.95, maxX: 9.25, minZ: 12.5, maxZ: 18.45 }
+  { minX: 2.95, maxX: 9.25, minZ: 12.5, maxZ: 18.45 },
+  // 7. Outer Lagos Road & Sidewalk (accessible when stepping out / strolling)
+  { minX: -22.8, maxX: -17.6, minZ: -8.8, maxZ: 17.5 },
+  // 8. South Entrance Apron & Car Park Surround (around interlocked 2-car park)
+  { minX: -18.0, maxX: 1.5, minZ: 8.95, maxZ: 17.5 }
 ];
+
+/**
+ * Exact clickable footprints of the X3M Ideas office space & buildings
+ * (Main Studio Building, BU3 -> BU4 Lead-In Walkway/Stairs, BU4 Annex, and Inner Compound).
+ * Clicking/tapping anywhere outside these footprints (roads, surrounding terrain,
+ * neighbouring buildings, trees, rooftops) is strictly ignored.
+ */
+const OFFICE_INTERACTIVE_FOOTPRINTS: Rect2D[] = [
+  // Main Studio Building Interior (Reception, BU1, BU2, BU3) + Interior Walls
+  { minX: -12.1, maxX: 12.0, minZ: -8.9, maxZ: 8.9 },
+  // Inner X3M Compound Forecourt (between gate and front door)
+  { minX: -17.5, maxX: -12.0, minZ: -8.7, maxZ: 8.7 },
+  // BU3 -> BU4 Lead-In Walkway & Entry Stairs
+  { minX: 5.1, maxX: 7.3, minZ: 8.3, maxZ: 12.7 },
+  // BU4 Side Break-Away Annex Building
+  { minX: 2.6, maxX: 9.6, minZ: 12.4, maxZ: 18.7 }
+];
+
+export function isPointInsideOfficeSpace(x: number, z: number, y = 0): boolean {
+  if (y < -0.5 || y > 3.6) return false;
+  return OFFICE_INTERACTIVE_FOOTPRINTS.some((r) => pointInRect(x, z, r));
+}
 
 const SOLID_OBSTACLES: Rect2D[] = [
   // Compound fence at x = -17.4 (north & south of open gate)
@@ -75,6 +101,20 @@ const SOLID_OBSTACLES: Rect2D[] = [
   // Building West Wall at x = -12.0 (north & south of glass doorway)
   { minX: -12.2 - CHARACTER_RADIUS, maxX: -11.8 + CHARACTER_RADIUS, minZ: -9.5, maxZ: 4.05 + CHARACTER_RADIUS },
   { minX: -12.2 - CHARACTER_RADIUS, maxX: -11.8 + CHARACTER_RADIUS, minZ: 6.75 - CHARACTER_RADIUS, maxZ: 9.5 },
+
+  // Building South Wall at z = 8.75 (separating main building from car park, open at BU3 -> BU4 doorway x = 5.35..7.05)
+  { minX: -12.0, maxX: 5.15, minZ: 8.55 - CHARACTER_RADIUS, maxZ: 8.95 + CHARACTER_RADIUS },
+  { minX: 7.25, maxX: 12.0, minZ: 8.55 - CHARACTER_RADIUS, maxZ: 8.95 + CHARACTER_RADIUS },
+
+  // Outer Road Streetlamps, Danfo Minibus & 2-Car Park Vehicles/Wheel-Stops
+  rectCenter(-19.0, -8.5, 0.35, 0.35, CHARACTER_RADIUS),
+  rectCenter(-19.0, 1.0, 0.35, 0.35, CHARACTER_RADIUS),
+  rectCenter(-19.0, 10.5, 0.35, 0.35, CHARACTER_RADIUS),
+  rectCenter(-21.2, -8.2, 1.85, 4.05, CHARACTER_RADIUS),
+  rectCenter(-7.75, 12.7, 2.05, 4.15, CHARACTER_RADIUS),
+  rectCenter(-4.65, 12.7, 2.05, 4.15, CHARACTER_RADIUS),
+  rectCenter(-7.75, 10.5, 1.7, 0.25, CHARACTER_RADIUS),
+  rectCenter(-4.65, 10.5, 1.7, 0.25, CHARACTER_RADIUS),
 
   // Exterior Gatehouse, Courtyard Car & Exterior Planters
   rectCenter(-16.1, 8.2, 1.9, 1.7, CHARACTER_RADIUS),
@@ -88,14 +128,14 @@ const SOLID_OBSTACLES: Rect2D[] = [
   rectCenter(-6.8, 1.0, 5.75, 0.4, CHARACTER_RADIUS),
   rectCenter(-6.8, 3.15, 3.65, 1.08, CHARACTER_RADIUS),
   rectCenter(-6.35, 2.33, 0.76, 0.76, CHARACTER_RADIUS),
-  // Visitor Lounge (Sofa, Coffee Table, Armchair)
+  // Visitor Lounge (Sofa & Coffee Table)
   rectCenter(-6.8, 7.3, 2.45, 0.95, CHARACTER_RADIUS),
   rectCenter(-6.8, 6.2, 1.35, 1.35, CHARACTER_RADIUS),
-  rectCenter(-8.6, 6.25, 0.82, 0.82, CHARACTER_RADIUS),
-  // Reception Potted Plants
+  // Reception Potted Plants & Festive Christmas Tree near Visitor Sofa
   rectCenter(-10.4, 2.2, 0.75, 0.75, CHARACTER_RADIUS),
   rectCenter(-3.3, 1.3, 0.75, 0.75, CHARACTER_RADIUS),
   rectCenter(-9.9, 7.6, 0.7, 0.7, CHARACTER_RADIUS),
+  rectCenter(-3.35, 7.25, 0.95, 0.95, CHARACTER_RADIUS),
 
   // Snooker Table between BU1 & BU2 (at [-0.6, -4.4])
   rectCenter(-0.6, -4.4, 1.54, 2.72, CHARACTER_RADIUS),

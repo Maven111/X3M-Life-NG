@@ -650,7 +650,7 @@ model GameClockState {
   player                 Player    @relation(fields: [playerId], references: [id], onDelete: Restrict)
   baselineRealTime       DateTime  @default(now()) @map("baseline_real_time") @db.Timestamptz
   baselineGameTime       DateTime  @default(now()) @map("baseline_game_time") @db.Timestamptz
-  accelerationMultiplier Float     @default(2.0) @map("acceleration_multiplier")
+  accelerationMultiplier Float     @default(1.5) @map("acceleration_multiplier")
   isPaused               Boolean   @default(false) @map("is_paused")
   pausedAt               DateTime? @map("paused_at") @db.Timestamptz
   lastCatchupAt          DateTime  @default(now()) @map("last_catchup_at") @db.Timestamptz

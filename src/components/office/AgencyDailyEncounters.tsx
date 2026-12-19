@@ -126,6 +126,30 @@ export const BU_BRAINSTORM_EVENT: AgencyEncounter = {
   ]
 };
 
+export const BU_BRAINSTORM_REMINDER_EVENT: AgencyEncounter = {
+  id: 'bu_brainstorm_reminder',
+  badge: 'Brainstorm Reminder · 3m Follow-Up',
+  prompt: 'Reminder: Your BU brainstorm session is still live!',
+  subtext: 'Your team is still pitching ideas — join now to contribute and earn +₦5,000.',
+  icon: 'slack',
+  options: [
+    {
+      id: 'join',
+      label: 'Join Now',
+      icon: 'greet',
+      reaction: 'Sharp ideas dropped! +₦5,000 credited to your wallet for joining the brainstorm.',
+      vibeTag: '+₦5,000'
+    },
+    {
+      id: 'ignore',
+      label: 'Ignore',
+      icon: 'walk',
+      reaction: 'Staying at your desk for now.',
+      vibeTag: '+Focus'
+    }
+  ]
+};
+
 export const LUNCH_TIME_EVENT: AgencyEncounter = {
   id: 'lunch_time',
   badge: 'Lunch Time · 1:00 PM – 2:00 PM',
@@ -159,10 +183,17 @@ export const CHOWDECK_ARRIVED_EVENT: AgencyEncounter = {
   options: [
     {
       id: 'go_pickup',
-      label: 'Go to pick up',
+      label: 'Pick up my meal now',
       icon: 'bike',
       reaction: 'Heading out to the gate to meet the Chowdeck rider!',
-      vibeTag: 'On the way'
+      vibeTag: 'Pick Up'
+    },
+    {
+      id: 'im_coming',
+      label: "I'm coming",
+      icon: 'walk',
+      reaction: 'Chowdeck rider got your message and is waiting outside the gate.',
+      vibeTag: 'Waiting'
     }
   ]
 };
@@ -194,22 +225,22 @@ export const LEAD_ALIGNMENT_CHAT_EVENT: AgencyEncounter = {
 export const BU_ALIGNMENT_EVENT: AgencyEncounter = {
   id: 'bu_alignment',
   badge: 'BU Morning Alignment · 10:00 AM',
-  prompt: 'Attend BU alignment',
-  subtext: 'Mandatory 10:00 AM Business Unit alignment session (+₦5,000 attend / -₦5,000 miss).',
+  prompt: 'Brainstorming session is on now',
+  subtext: 'Your 10:00 AM Business Unit alignment & brainstorming session is live (+₦5,000 join / -₦5,000 ignore).',
   icon: 'huddle',
   options: [
     {
       id: 'attend',
-      label: 'Attend (+₦5,000)',
+      label: 'Join now (+₦5,000)',
       icon: 'greet',
       reaction: 'Great showing at BU Morning Alignment! +₦5,000 credited to your wallet.',
       vibeTag: '+₦5,000'
     },
     {
       id: 'miss',
-      label: 'Skip (-₦5,000)',
+      label: 'Ignore (-₦5,000)',
       icon: 'walk',
-      reaction: 'Missed BU Morning Alignment — ₦5,000 deducted. Watch out for consecutive misses!',
+      reaction: 'Ignored BU Morning Alignment — ₦5,000 deducted. 3 consecutive misses trigger an HR Query!',
       vibeTag: '-₦5,000'
     }
   ]
@@ -304,11 +335,59 @@ export const GET_BACK_TO_WORK_EVENT: AgencyEncounter = {
   ]
 };
 
+export const DRY_RUN_BRANDS = ['FCMB', 'Knorr', 'Close Up', 'DStv', 'Macallan', 'Razzl'] as const;
+export const DRY_RUN_FORMATS = ['presentation', 'pitch'] as const;
+
+let lastDryRunBrandIdx = -1;
+
+export function createDryRunEvent(): {
+  event: AgencyEncounter;
+  brand: string;
+  sessionKind: 'presentation' | 'pitch';
+} {
+  let bIdx = Math.floor(Math.random() * DRY_RUN_BRANDS.length);
+  if (DRY_RUN_BRANDS.length > 1 && bIdx === lastDryRunBrandIdx) {
+    bIdx = (bIdx + 1 + Math.floor(Math.random() * (DRY_RUN_BRANDS.length - 1))) % DRY_RUN_BRANDS.length;
+  }
+  lastDryRunBrandIdx = bIdx;
+  const brand = DRY_RUN_BRANDS[bIdx];
+  const sessionKind = DRY_RUN_FORMATS[Math.floor(Math.random() * DRY_RUN_FORMATS.length)];
+
+  return {
+    brand,
+    sessionKind,
+    event: {
+      id: 'dry_run_cd',
+      badge: 'Shola CD · Dry Run',
+      prompt: `Shola CD calls for dry run for ${brand} ${sessionKind}`,
+      subtext: `Gather with your BU team in your Business Unit for the ${brand} ${sessionKind} dry run.`,
+      icon: 'director',
+      options: [
+        {
+          id: 'go_dry_run',
+          label: 'Go for dry run now',
+          icon: 'greet',
+          reaction: `Heading to your BU for the ${brand} ${sessionKind} dry run!`,
+          vibeTag: '+Pitch Craft'
+        },
+        {
+          id: 'later',
+          label: 'Not now',
+          icon: 'walk',
+          reaction: 'Wrapping up a quick edit before joining.',
+          vibeTag: 'Later'
+        }
+      ]
+    }
+  };
+}
+
 export function isCharacterAnchoredEvent(eventId: string): boolean {
   return (
     eventId === 'breakfast_choice' ||
     eventId === 'lunch_time' ||
-    eventId === 'get_back_to_work'
+    eventId === 'get_back_to_work' ||
+    eventId === 'dry_run_cd'
   );
 }
 
@@ -469,7 +548,7 @@ export function FloatingCharacterEventCard({
       onPointerDown={(e) => e.stopPropagation()}
       className="pointer-events-auto -translate-y-1/2 flex flex-col items-center select-none animate-in fade-in zoom-in-95 duration-150"
     >
-      <div className="w-64 sm:w-72 rounded-2xl bg-[#131722]/94 backdrop-blur-xl border border-white/20 shadow-2xl overflow-hidden">
+      <div className="w-72 sm:w-80 rounded-2xl bg-[#131722]/94 backdrop-blur-xl border border-white/20 shadow-2xl overflow-hidden">
         <div className="h-1 w-full bg-brand-gradient-primary" />
         <div className="p-3">
           <div className="flex items-center justify-between gap-2">
@@ -495,7 +574,9 @@ export function FloatingCharacterEventCard({
           </div>
           <div
             className={`mt-2.5 grid gap-1.5 ${
-              event.options.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+              event.options.length === 1 || event.options.some((o) => o.label.length > 15)
+                ? 'grid-cols-1'
+                : 'grid-cols-2'
             }`}
           >
             {event.options.map((opt) => (
@@ -506,7 +587,7 @@ export function FloatingCharacterEventCard({
                 className="px-2.5 py-2 rounded-xl bg-white/[0.09] hover:bg-brand-gradient-primary border border-white/15 hover:border-transparent text-[11px] font-display font-semibold text-white transition-all cursor-pointer flex items-center justify-center gap-1.5"
               >
                 <OptionIcon icon={opt.icon} />
-                <span className="truncate">{opt.label}</span>
+                <span className="whitespace-normal text-center leading-tight">{opt.label}</span>
               </button>
             ))}
           </div>

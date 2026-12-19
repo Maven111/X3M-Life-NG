@@ -4,6 +4,122 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { Html } from '@react-three/drei';
 import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
+import { findOfficePath } from './officeNavigation';
+
+/**
+ * Computes an obstacle-free A* waypoint path passing near `anchorPos` so walking NPCs
+ * (CEO Steve Babaeko, Creative Director, etc.) NEVER clip through desks, walls, planters,
+ * sofas, snooker table, or other office elements.
+ */
+function buildObstacleFreeWalkbyPath(
+  anchorPos: [number, number, number],
+  halfSpan = 2.8
+): THREE.Vector3[] {
+  const ax = anchorPos[0];
+  const ay = anchorPos[1];
+  const az = anchorPos[2];
+
+  // Try natural corridor offsets around the anchor to find the cleanest walkable start -> mid -> end route
+  const aisleOffsetZ = az > 10 ? -1.35 : 1.35;
+  const candidatePairs: Array<[THREE.Vector3, THREE.Vector3, THREE.Vector3]> = [
+    [
+      new THREE.Vector3(ax - halfSpan, ay, az + aisleOffsetZ),
+      new THREE.Vector3(ax, ay, az + aisleOffsetZ),
+      new THREE.Vector3(ax + halfSpan, ay, az + aisleOffsetZ)
+    ],
+    [
+      new THREE.Vector3(ax - halfSpan, ay, az - aisleOffsetZ),
+      new THREE.Vector3(ax, ay, az - aisleOffsetZ),
+      new THREE.Vector3(ax + halfSpan, ay, az - aisleOffsetZ)
+    ],
+    [
+      new THREE.Vector3(ax + 1.35, ay, az - halfSpan),
+      new THREE.Vector3(ax + 1.35, ay, az),
+      new THREE.Vector3(ax + 1.35, ay, az + halfSpan)
+    ]
+  ];
+
+  for (const [startCandidate, midCandidate, endCandidate] of candidatePairs) {
+    const leg1 = findOfficePath(startCandidate, midCandidate);
+    const leg2 = findOfficePath(
+      leg1.valid && leg1.path.length > 0 ? leg1.path[leg1.path.length - 1] : midCandidate,
+      endCandidate
+    );
+    const combined: THREE.Vector3[] = [];
+    if (leg1.valid && leg1.path.length > 0) {
+      combined.push(...leg1.path);
+    }
+    if (leg2.valid && leg2.path.length > 0) {
+      for (const pt of leg2.path) {
+        if (combined.length === 0 || combined[combined.length - 1].distanceTo(pt) > 0.08) {
+          combined.push(pt);
+        }
+      }
+    }
+    if (combined.length >= 2) {
+      let totalDist = 0;
+      for (let i = 1; i < combined.length; i++) {
+        totalDist += combined[i - 1].distanceTo(combined[i]);
+      }
+      if (totalDist >= 1.8) {
+        return combined;
+      }
+    }
+  }
+
+  // Fallback safe central corridor if anchor was in a tight corner
+  const fallback = findOfficePath(
+    new THREE.Vector3(-4.2, 0, -0.4),
+    new THREE.Vector3(3.2, 0, -0.4)
+  );
+  return fallback.valid && fallback.path.length >= 2
+    ? fallback.path
+    : [new THREE.Vector3(-4.2, 0, -0.4), new THREE.Vector3(3.2, 0, -0.4)];
+}
+
+/**
+ * Samples a position and smooth facing yaw along a waypoint polyline at normalized progress `t` in [0, 1].
+ */
+function samplePolyline(
+  points: THREE.Vector3[],
+  t: number
+): { pos: THREE.Vector3; yaw: number } {
+  if (points.length === 0) {
+    return { pos: new THREE.Vector3(0, 0, 0), yaw: 0 };
+  }
+  if (points.length === 1) {
+    return { pos: points[0].clone(), yaw: 0 };
+  }
+
+  const segLengths: number[] = [];
+  let totalLen = 0;
+  for (let i = 1; i < points.length; i++) {
+    const len = points[i - 1].distanceTo(points[i]);
+    segLengths.push(len);
+    totalLen += len;
+  }
+  if (totalLen < 0.001) {
+    return { pos: points[0].clone(), yaw: 0 };
+  }
+
+  const targetDist = THREE.MathUtils.clamp(t, 0, 1) * totalLen;
+  let accum = 0;
+  for (let i = 0; i < segLengths.length; i++) {
+    const segLen = segLengths[i];
+    if (accum + segLen >= targetDist || i === segLengths.length - 1) {
+      const localT = segLen > 0.0001 ? THREE.MathUtils.clamp((targetDist - accum) / segLen, 0, 1) : 0;
+      const a = points[i];
+      const b = points[i + 1];
+      const pos = new THREE.Vector3().lerpVectors(a, b, localT);
+      const dx = b.x - a.x;
+      const dz = b.z - a.z;
+      const yaw = Math.hypot(dx, dz) > 0.001 ? Math.atan2(dx, dz) : 0;
+      return { pos, yaw };
+    }
+    accum += segLen;
+  }
+  return { pos: points[points.length - 1].clone(), yaw: 0 };
+}
 
 function createChowdeckBoxTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') return null;
@@ -51,6 +167,10 @@ export function CreativeDirectorWalkbyNPC({
   const legLRef = useRef<THREE.Mesh>(null);
   const legRRef = useRef<THREE.Mesh>(null);
   const progressRef = useRef(0);
+  const walkPath = useMemo(
+    () => (active ? buildObstacleFreeWalkbyPath(deskPos, 2.8) : []),
+    [active, deskPos]
+  );
 
   useEffect(() => {
     if (active) {
@@ -59,29 +179,29 @@ export function CreativeDirectorWalkbyNPC({
   }, [active]);
 
   useFrame((_, delta) => {
-    if (!active || !groupRef.current) return;
+    if (!active || !groupRef.current || walkPath.length < 2) return;
     const dt = Math.min(delta, 0.05);
     progressRef.current = Math.min(1, progressRef.current + dt * 0.11);
     const p = progressRef.current;
 
-    // Walk along the aisle near the player's desk, slowing slightly right beside the desk
-    const startX = deskPos[0] - 2.6;
-    const endX = deskPos[0] + 2.6;
-    const aisleZ = deskPos[2] + (deskPos[2] > 10 ? -1.15 : 1.25);
-    const curX = THREE.MathUtils.lerp(startX, endX, p);
-
-    groupRef.current.position.set(curX, deskPos[1], aisleZ);
-    groupRef.current.rotation.y = Math.PI / 2;
+    const { pos, yaw } = samplePolyline(walkPath, p);
+    groupRef.current.position.copy(pos);
+    let diff = yaw - groupRef.current.rotation.y;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    groupRef.current.rotation.y += diff * Math.min(1, dt * 10);
 
     const stride = Math.sin(p * Math.PI * 16) * 0.28;
     if (legLRef.current) legLRef.current.rotation.x = stride;
     if (legRRef.current) legRRef.current.rotation.x = -stride;
   });
 
-  if (!active) return null;
+  if (!active || walkPath.length === 0) return null;
+
+  const initialPos = walkPath[0];
 
   return (
-    <group ref={groupRef} position={[deskPos[0] - 2.6, deskPos[1], deskPos[2] + 1.25]}>
+    <group ref={groupRef} position={[initialPos.x, initialPos.y, initialPos.z]}>
       {/* Legs */}
       <mesh ref={legLRef} position={[-0.085, 0.42, 0]} castShadow>
         <cylinderGeometry args={[0.062, 0.055, 0.84, 10]} />
@@ -330,6 +450,10 @@ export function SteveBabaekoWalkbyNPC({
   const legLRef = useRef<THREE.Mesh>(null);
   const legRRef = useRef<THREE.Mesh>(null);
   const progressRef = useRef(0);
+  const walkPath = useMemo(
+    () => (active ? buildObstacleFreeWalkbyPath(anchorPos, 3.0) : []),
+    [active, anchorPos]
+  );
 
   useEffect(() => {
     if (active) {
@@ -338,28 +462,29 @@ export function SteveBabaekoWalkbyNPC({
   }, [active]);
 
   useFrame((_, delta) => {
-    if (!active || !groupRef.current) return;
+    if (!active || !groupRef.current || walkPath.length < 2) return;
     const dt = Math.min(delta, 0.05);
     progressRef.current = Math.min(1, progressRef.current + dt * 0.105);
     const p = progressRef.current;
 
-    const startX = THREE.MathUtils.clamp(anchorPos[0] - 2.8, -10.8, 10.6);
-    const endX = THREE.MathUtils.clamp(anchorPos[0] + 2.8, -10.8, 10.6);
-    const aisleZ = THREE.MathUtils.clamp(anchorPos[2] + 1.15, -8.1, 17.8);
-    const curX = THREE.MathUtils.lerp(startX, endX, p);
-
-    groupRef.current.position.set(curX, anchorPos[1], aisleZ);
-    groupRef.current.rotation.y = Math.PI / 2;
+    const { pos, yaw } = samplePolyline(walkPath, p);
+    groupRef.current.position.copy(pos);
+    let diff = yaw - groupRef.current.rotation.y;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    groupRef.current.rotation.y += diff * Math.min(1, dt * 10);
 
     const stride = Math.sin(p * Math.PI * 16) * 0.26;
     if (legLRef.current) legLRef.current.rotation.x = stride;
     if (legRRef.current) legRRef.current.rotation.x = -stride;
   });
 
-  if (!active) return null;
+  if (!active || walkPath.length === 0) return null;
+
+  const initialPos = walkPath[0];
 
   return (
-    <group ref={groupRef} position={[anchorPos[0] - 2.8, anchorPos[1], anchorPos[2] + 1.15]}>
+    <group ref={groupRef} position={[initialPos.x, initialPos.y, initialPos.z]}>
       {/* Tailored Trousers */}
       <mesh ref={legLRef} position={[-0.085, 0.42, 0]} castShadow>
         <cylinderGeometry args={[0.064, 0.056, 0.84, 10]} />

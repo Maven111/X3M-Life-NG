@@ -187,5 +187,26 @@ export class NotificationService {
       }
     });
   }
+
+  /**
+   * Mark all unread notifications belonging to a player as read in one batch.
+   */
+  public static async markAllAsRead(playerId: string) {
+    const readAt = new Date();
+    const result = await prisma.notification.updateMany({
+      where: {
+        playerId,
+        isRead: false
+      },
+      data: {
+        isRead: true,
+        readAt
+      }
+    });
+    return {
+      updatedCount: result.count,
+      readAt
+    };
+  }
 }
 

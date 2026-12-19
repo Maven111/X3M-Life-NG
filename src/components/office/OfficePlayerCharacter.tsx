@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Html } from '@react-three/drei';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { DRACOLoader, GLTFLoader } from 'three-stdlib';
@@ -153,6 +154,7 @@ export function OfficePlayerCharacter({
   moveCommand = null,
   seatedState = null,
   activeProp = null,
+  walkLoadingProgress = null,
   appearance,
   playerPosRef,
   joystickRef,
@@ -167,8 +169,14 @@ export function OfficePlayerCharacter({
   shouldWalkIn?: boolean;
   walkKey?: number;
   moveCommand?: MoveCommand | null;
-  seatedState?: { mode: 'sitting' | 'typing'; seatPos: [number, number, number]; seatRotY: number; standPos: [number, number, number] } | null;
+  seatedState?: {
+    mode: 'sitting' | 'typing' | 'resting';
+    seatPos: [number, number, number];
+    seatRotY: number;
+    standPos: [number, number, number];
+  } | null;
   activeProp?: 'water' | 'coffee' | 'snooker' | 'phone' | 'eating' | 'chowdeck_bag' | null;
+  walkLoadingProgress?: number | null;
   appearance?: OfficeCharacterAppearance;
   playerPosRef?: React.MutableRefObject<THREE.Vector3>;
   joystickRef?: React.MutableRefObject<{ x: number; y: number }>;
@@ -182,14 +190,21 @@ export function OfficePlayerCharacter({
   const { camera } = useThree();
   const [rig, setRig] = useState<{ scene: THREE.Group; clips: THREE.AnimationClip[] } | null>(null);
   const rootGroupRef = useRef<THREE.Group>(null);
+  const postureGroupRef = useRef<THREE.Group>(null);
   const mixerRef = useRef<THREE.AnimationMixer | null>(null);
-
   const actionsRef = useRef<Record<CharacterAnimState, THREE.AnimationAction | null>>({
     Idle: null,
     Walking: null,
     'Sitting Idle': null,
     Typing: null
   });
+
+  const tmpDir = useRef(new THREE.Vector3());
+
+  useEffect(() => {
+    propElapsedRef.current = 0;
+    handAnchorValidRef.current = false;
+  }, [activeProp]);
   const activeAnimRef = useRef<CharacterAnimState>('Idle');
   const initializedPlacementRef = useRef(false);
   const lastMoveIdRef = useRef<number>(0);
@@ -227,7 +242,13 @@ export function OfficePlayerCharacter({
     arrivedNotified: !shouldWalkIn
   });
 
-  const tmpDir = useRef(new THREE.Vector3());
+  const rightArmBoneRef = useRef<THREE.Object3D | null>(null);
+  const rightForeArmBoneRef = useRef<THREE.Object3D | null>(null);
+  const rightHandBoneRef = useRef<THREE.Object3D | null>(null);
+  const handAnchorRef = useRef<THREE.Vector3>(new THREE.Vector3(0.14, 0.88, 0.34));
+  const handAnchorValidRef = useRef(false);
+  const propElapsedRef = useRef(0);
+  const handWorldTmp = useRef(new THREE.Vector3());
 
   const transitionToAnim = (next: CharacterAnimState, fadeSeconds = 0.24) => {
     if (activeAnimRef.current === next) return;
@@ -264,7 +285,21 @@ export function OfficePlayerCharacter({
         const skinColor = new THREE.Color(skinHex);
         const topColor = new THREE.Color(outfitHex);
 
+        rightArmBoneRef.current = null;
+        rightForeArmBoneRef.current = null;
+        rightHandBoneRef.current = null;
+
         loaded.scene.traverse((child) => {
+          const lower = (child.name || '').toLowerCase();
+          if ((child as THREE.Bone).isBone || lower.includes('arm') || lower.includes('hand')) {
+            if (!rightArmBoneRef.current && /rightarm$/.test(lower)) {
+              rightArmBoneRef.current = child;
+            } else if (!rightForeArmBoneRef.current && /rightforearm$/.test(lower)) {
+              rightForeArmBoneRef.current = child;
+            } else if (!rightHandBoneRef.current && /righthand$/.test(lower)) {
+              rightHandBoneRef.current = child;
+            }
+          }
           const mesh = child as THREE.Mesh;
           if (!mesh.isMesh) return;
           mesh.castShadow = true;
@@ -641,8 +676,75 @@ export function OfficePlayerCharacter({
     }
 
     playerPosRef?.current.copy(group.position);
+
+    // Smoothly tilt torso/head forward onto desk when taking a break ("resting" mode)
+    if (postureGroupRef.current) {
+      const isResting = seatedState?.mode === 'resting';
+      const targetPitch = isResting ? 0.54 : 0;
+      const targetY = isResting ? -0.1 : 0;
+      const targetZ = isResting ? 0.16 : 0;
+      const blend = Math.min(1, dt * 6);
+      postureGroupRef.current.rotation.x = THREE.MathUtils.lerp(
+        postureGroupRef.current.rotation.x,
+        targetPitch,
+        blend
+      );
+      postureGroupRef.current.position.y = THREE.MathUtils.lerp(
+        postureGroupRef.current.position.y,
+        targetY,
+        blend
+      );
+      postureGroupRef.current.position.z = THREE.MathUtils.lerp(
+        postureGroupRef.current.position.z,
+        targetZ,
+        blend
+      );
+    }
+
     if (mixer) {
       mixer.update(dt);
+    }
+
+    // Procedural right-arm + hand-bone posing for holding cup/mug, Chowdeck bag, or eating with fork
+    propElapsedRef.current += dt;
+    const pt = propElapsedRef.current;
+    const arm = rightArmBoneRef.current;
+    const foreArm = rightForeArmBoneRef.current;
+    const hand = rightHandBoneRef.current;
+
+    if (activeProp === 'water' || activeProp === 'coffee') {
+      const isPouring = pt < 2.5;
+      if (arm) {
+        arm.rotation.x -= isPouring ? 0.92 : 1.15;
+        arm.rotation.z -= 0.1;
+      }
+      if (foreArm) {
+        foreArm.rotation.x -= isPouring ? 0.28 : 0.78;
+      }
+    } else if (activeProp === 'eating') {
+      const bite = (Math.sin(pt * 3.8) + 1) * 0.5;
+      if (arm) {
+        arm.rotation.x -= THREE.MathUtils.lerp(0.62, 1.05, bite);
+        arm.rotation.z -= 0.14;
+      }
+      if (foreArm) {
+        foreArm.rotation.x -= THREE.MathUtils.lerp(0.32, 0.95, bite);
+      }
+    } else if (activeProp === 'chowdeck_bag') {
+      if (arm) {
+        arm.rotation.x -= 0.28;
+        arm.rotation.z -= 0.08;
+      }
+    }
+
+    if (activeProp && hand) {
+      group.updateMatrixWorld(true);
+      hand.getWorldPosition(handWorldTmp.current);
+      group.worldToLocal(handWorldTmp.current);
+      handAnchorRef.current.copy(handWorldTmp.current);
+      handAnchorValidRef.current = true;
+    } else {
+      handAnchorValidRef.current = false;
     }
   });
 
@@ -651,18 +753,44 @@ export function OfficePlayerCharacter({
   return (
     <group ref={rootGroupRef}>
       {/* Mixamo cm-to-m scale (0.01 => ~1.72m tall, matching 0.75m desks & 2.4m doors) */}
-      <group scale={[0.01, 0.01, 0.01]}>
-        <primitive object={rig.scene} />
+      <group ref={postureGroupRef}>
+        <group scale={[0.01, 0.01, 0.01]}>
+          <primitive object={rig.scene} />
+        </group>
       </group>
-      {activeProp && <CharacterActionProp kind={activeProp} />}
+      {activeProp && (
+        <CharacterActionProp
+          kind={activeProp}
+          handAnchorRef={handAnchorRef}
+          handAnchorValidRef={handAnchorValidRef}
+        />
+      )}
+
+      {/* Floating Loading Bar above Character during Outdoor Office Road Walk (no numeric timer) */}
+      {typeof walkLoadingProgress === 'number' && (
+        <Html position={[0, 2.26, 0]} center zIndexRange={[34, 0]}>
+          <div className="pointer-events-none flex flex-col items-center gap-1 select-none">
+            <div className="w-28 h-2.5 rounded-full bg-[#0B0F19]/90 border border-white/25 p-0.5 shadow-lg overflow-hidden">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-sky-400 via-emerald-400 to-amber-300 transition-all duration-300"
+                style={{ width: `${Math.max(4, Math.min(100, Math.round(walkLoadingProgress * 100)))}%` }}
+              />
+            </div>
+          </div>
+        </Html>
+      )}
     </group>
   );
 }
 
 function CharacterActionProp({
-  kind
+  kind,
+  handAnchorRef,
+  handAnchorValidRef
 }: {
   kind: 'water' | 'coffee' | 'snooker' | 'phone' | 'eating' | 'chowdeck_bag';
+  handAnchorRef?: React.MutableRefObject<THREE.Vector3>;
+  handAnchorValidRef?: React.MutableRefObject<boolean>;
 }) {
   const propRef = useRef<THREE.Group>(null);
   const streamRef = useRef<THREE.Mesh>(null);
@@ -688,19 +816,29 @@ function CharacterActionProp({
 
     if (kind === 'eating') {
       if (propRef.current) {
-        // Gentle fork-lift eating cycle while seated at desk
-        const bite = (Math.sin(t * 3.4) + 1) * 0.5;
-        propRef.current.position.set(
-          0.12,
-          THREE.MathUtils.lerp(0.84, 1.16, bite),
-          THREE.MathUtils.lerp(0.38, 0.24, bite)
-        );
+        if (handAnchorValidRef?.current && handAnchorRef?.current) {
+          propRef.current.position.copy(handAnchorRef.current);
+          propRef.current.position.y += 0.02;
+          propRef.current.position.z += 0.04;
+        } else {
+          // Gentle fork-lift eating cycle while seated at desk
+          const bite = (Math.sin(t * 3.8) + 1) * 0.5;
+          propRef.current.position.set(
+            0.14,
+            THREE.MathUtils.lerp(0.84, 1.18, bite),
+            THREE.MathUtils.lerp(0.38, 0.24, bite)
+          );
+        }
       }
       return;
     }
 
     if (kind === 'chowdeck_bag') {
       if (propRef.current) {
+        if (handAnchorValidRef?.current && handAnchorRef?.current) {
+          propRef.current.position.copy(handAnchorRef.current);
+          propRef.current.position.y -= 0.14;
+        }
         propRef.current.rotation.x = Math.sin(t * 6.5) * 0.14;
       }
       return;
@@ -726,8 +864,11 @@ function CharacterActionProp({
     // Water / Coffee dispensing at the dispenser tap (0..2.5s pour & fill -> 2.5..3.8s lift cup)
     const isPouring = t < 2.5;
     if (propRef.current) {
-      if (isPouring) {
-        // Hold cup/mug directly underneath the dispenser tap spout
+      if (handAnchorValidRef?.current && handAnchorRef?.current) {
+        propRef.current.position.copy(handAnchorRef.current);
+        propRef.current.position.y += 0.02;
+        propRef.current.position.z += 0.035;
+      } else if (isPouring) {
         propRef.current.position.set(0.06, 0.71, 0.44);
       } else {
         const liftP = Math.min(1, (t - 2.5) / 0.55);
@@ -814,10 +955,15 @@ function CharacterActionProp({
 
   if (kind === 'eating') {
     return (
-      <group ref={propRef} position={[0.12, 0.9, 0.34]} rotation={[0.4, 0, 0.2]}>
+      <group ref={propRef} position={[0.14, 0.9, 0.34]} rotation={[0.4, 0, 0.2]}>
         <mesh castShadow>
-          <cylinderGeometry args={[0.005, 0.006, 0.18, 6]} />
+          <cylinderGeometry args={[0.006, 0.007, 0.2, 6]} />
           <meshStandardMaterial color="#E2E8F0" metalness={0.85} roughness={0.2} />
+        </mesh>
+        {/* Bite of Smokey Jollof on the fork tip */}
+        <mesh position={[0, 0.1, 0]}>
+          <sphereGeometry args={[0.02, 8, 8]} />
+          <meshStandardMaterial color="#DC582A" roughness={0.7} />
         </mesh>
       </group>
     );

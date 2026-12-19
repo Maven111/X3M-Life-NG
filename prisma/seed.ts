@@ -168,13 +168,13 @@ const GRADE_LABEL_BY_LEVEL: Record<number, string> = {
 };
 
 const PROMOTION_CRITERIA_BY_LEVEL: Record<number, Record<string, number> | null> = {
-  1: { minBriefsCompleted: 3, minAvgScore: 70, minPerformanceScore: 70, minTenureGameDays: 7 },
-  2: { minBriefsCompleted: 5, minAvgScore: 72, minPerformanceScore: 72, minTenureGameDays: 12 },
-  3: { minBriefsCompleted: 8, minAvgScore: 75, minPerformanceScore: 75, minTenureGameDays: 18 },
-  4: { minBriefsCompleted: 11, minAvgScore: 78, minPerformanceScore: 78, minTenureGameDays: 25 },
-  5: { minBriefsCompleted: 14, minAvgScore: 82, minPerformanceScore: 82, minTenureGameDays: 35 },
-  6: { minBriefsCompleted: 18, minAvgScore: 85, minPerformanceScore: 85, minTenureGameDays: 45 },
-  7: { minBriefsCompleted: 22, minAvgScore: 88, minPerformanceScore: 88, minTenureGameDays: 60 },
+  1: { minBriefsCompleted: 3, minAvgScore: 90, minPerformanceScore: 90, minTenureGameDays: 7 },
+  2: { minBriefsCompleted: 5, minAvgScore: 90, minPerformanceScore: 90, minTenureGameDays: 12 },
+  3: { minBriefsCompleted: 8, minAvgScore: 90, minPerformanceScore: 90, minTenureGameDays: 18 },
+  4: { minBriefsCompleted: 11, minAvgScore: 90, minPerformanceScore: 90, minTenureGameDays: 25 },
+  5: { minBriefsCompleted: 14, minAvgScore: 90, minPerformanceScore: 90, minTenureGameDays: 35 },
+  6: { minBriefsCompleted: 18, minAvgScore: 90, minPerformanceScore: 90, minTenureGameDays: 45 },
+  7: { minBriefsCompleted: 22, minAvgScore: 90, minPerformanceScore: 90, minTenureGameDays: 60 },
   8: null
 };
 
