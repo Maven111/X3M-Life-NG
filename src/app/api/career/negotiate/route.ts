@@ -1,13 +1,18 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { SalaryNegotiationContext, SalaryNegotiationStatus } from '@prisma/client';
+import { AIFeatureType, SalaryNegotiationContext, SalaryNegotiationStatus } from '@prisma/client';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { prisma } from '@/lib/prisma';
 import { PlayerService } from '@/services/player.service';
 import { GameClockService } from '@/services/clock.service';
 import { CareerService } from '@/services/career.service';
+import { computeAttendancePercent, getEmployeeHrState } from '@/services/hr-state.service';
+import { recordAIInteraction } from '@/services/ai-audit.service';
 
 export const dynamic = 'force-dynamic';
+
+const SALARY_NEGOTIATION_MODEL = 'hr-policy-engine';
+const SALARY_NEGOTIATION_PROMPT_VERSION = 'v1.0';
 
 const NegotiateSchema = z.discriminatedUnion('round', [
   z.object({
@@ -63,10 +68,22 @@ export async function POST(req: Request) {
       );
     }
 
-    const { clock } = await GameClockService.syncPlayerClock(player.id);
+    const startedAt = Date.now();
+    const [{ clock }, hrState] = await Promise.all([
+      GameClockService.syncPlayerClock(player.id),
+      getEmployeeHrState(employee.id)
+    ]);
+    const attendancePercent = computeAttendancePercent(
+      hrState.attendanceRecords,
+      clock.currentDay,
+      employee.hiredGameDay
+    );
     const eligibility = await CareerService.evaluatePromotionEligibility(
       employee.id,
-      clock.currentDay
+      clock.currentDay,
+      undefined,
+      attendancePercent,
+      hrState.officeEngagementScore
     );
 
     if (!eligibility.isEligible || !eligibility.nextLevel) {
@@ -118,6 +135,16 @@ export async function POST(req: Request) {
             }
           ]
         }
+      });
+
+      await recordAIInteraction({
+        playerId: player.id,
+        feature: AIFeatureType.SALARY_NEGOTIATION,
+        modelName: SALARY_NEGOTIATION_MODEL,
+        promptVersion: SALARY_NEGOTIATION_PROMPT_VERSION,
+        latencyMs: Date.now() - startedAt,
+        validationPassed: true,
+        fallbackUsed: false
       });
 
       return NextResponse.json({
@@ -179,6 +206,16 @@ export async function POST(req: Request) {
         }
       });
 
+      await recordAIInteraction({
+        playerId: player.id,
+        feature: AIFeatureType.SALARY_NEGOTIATION,
+        modelName: SALARY_NEGOTIATION_MODEL,
+        promptVersion: SALARY_NEGOTIATION_PROMPT_VERSION,
+        latencyMs: Date.now() - startedAt,
+        validationPassed: true,
+        fallbackUsed: false
+      });
+
       return NextResponse.json({
         negotiationId: existing.id,
         finalOffer,
@@ -200,6 +237,16 @@ export async function POST(req: Request) {
         }
       });
     }
+
+    await recordAIInteraction({
+      playerId: player.id,
+      feature: AIFeatureType.SALARY_NEGOTIATION,
+      modelName: SALARY_NEGOTIATION_MODEL,
+      promptVersion: SALARY_NEGOTIATION_PROMPT_VERSION,
+      latencyMs: Date.now() - startedAt,
+      validationPassed: true,
+      fallbackUsed: false
+    });
 
     return NextResponse.json({
       rejected: true,

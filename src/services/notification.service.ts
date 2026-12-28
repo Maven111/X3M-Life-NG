@@ -13,10 +13,11 @@ export interface OfferLetterPayload {
 
 export interface QueryLetterPayload {
   kind: 'QUERY';
+  hrRecordId?: string;
   playerName: string;
   jobTitle: string;
   businessUnit: string;
-  category: 'BU_ALIGNMENT' | 'TGIT';
+  category: 'BU_ALIGNMENT' | 'TGIT' | 'ATTENDANCE' | 'BRIEF_DEADLINE';
   missedCount: number;
   penaltyTotal: number;
   issuedDate: string;

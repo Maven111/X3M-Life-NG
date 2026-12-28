@@ -6,9 +6,14 @@ import { EconomyService } from '@/services/economy.service';
 
 export const dynamic = 'force-dynamic';
 
-const PurchaseSchema = z.object({
-  itemId: z.string().uuid('Invalid marketplace item ID')
-});
+const PurchaseSchema = z
+  .object({
+    itemId: z.string().uuid('Invalid marketplace item ID').optional(),
+    slug: z.string().min(2).max(80).optional()
+  })
+  .refine((v) => Boolean(v.itemId || v.slug), {
+    message: 'Either itemId or slug is required.'
+  });
 
 /**
  * POST /api/marketplace/purchase
@@ -35,7 +40,7 @@ export async function POST(req: Request) {
     }
 
     const player = await PlayerService.ensureAndGetPlayer({ id: user.id, email: user.email });
-    const result = await EconomyService.purchaseMarketplaceItem(player.id, parsed.data.itemId);
+    const result = await EconomyService.purchaseMarketplaceItem(player.id, parsed.data);
 
     return NextResponse.json(result);
   } catch (err) {

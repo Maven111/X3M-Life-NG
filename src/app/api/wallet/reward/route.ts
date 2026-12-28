@@ -56,6 +56,12 @@ const EVENT_LEDGER_SPECS: Record<string, OfficeEventLedgerSpec> = {
     type: TransactionType.ADJUSTMENT,
     description: 'Declined Weekend Client Request Deduction'
   },
+  missed_checkin: {
+    amount: 50000,
+    direction: TransactionDirection.DEBIT,
+    type: TransactionType.ADJUSTMENT,
+    description: 'Missed Daily Check-In Deduction'
+  },
   weekend_work_miss: {
     amount: 20000,
     direction: TransactionDirection.DEBIT,

@@ -79,11 +79,26 @@ import {
   type OfficeZoneKey
 } from './officeNavigation';
 import { VirtualJoystick } from './VirtualJoystick';
+import { PlayerAttributesHUD } from './PlayerAttributesHUD';
 import {
   DEFAULT_PLAYER_ATTRIBUTES,
-  PlayerAttributesHUD,
-  type PlayerAttributes
-} from './PlayerAttributesHUD';
+  PLAYER_ATTRIBUTES_STORAGE_KEY,
+  WORKDAY_LEDGER_STORAGE_KEY,
+  applyPlayerAttributeDelta,
+  computeWorkdayEnergyBreakdown,
+  createWorkdayLedger,
+  isWeekdayGameDay,
+  markWorkdayCheckedIn,
+  normalizePlayerAttributes,
+  normalizeWorkdayLedgers,
+  pruneWorkdayLedgers,
+  recordWorkdayActivity as recordActivityInLedger,
+  shouldSettleWorkdayLedger,
+  type PlayerAttributes,
+  type WorkdayActivityKey,
+  type WorkdayClockSnapshot,
+  type WorkdayEnergyLedger
+} from './energySimulation';
 import {
   AreaActionDock,
   FloatingObjectDock,
@@ -116,6 +131,8 @@ import {
   type SystemBriefItem,
   type WeekendWorkStatus
 } from './WeekendWorkAndBriefsUI';
+import { LiveBriefsModal, type BriefAttemptResultDTO } from './LiveBriefsModal';
+import type { EmployeeAssessmentOverviewDTO } from '@/services/brief-assessment.service';
 import {
   LeaveApplicationModal,
   LeaveEligibilityPromptModal,
@@ -132,12 +149,15 @@ import {
   type NegotiationRejectedDTO,
   type PromotionResultDTO
 } from './CareerPromotionModal';
-import { LifestyleModal } from './LifestyleModal';
+import { LifestyleModal, MyCollectionModal } from './LifestyleModal';
 import {
   formatNaira,
   resolvePlayerGradeLevel,
+  type EquippedLifestyleState,
   type LifestyleItem
 } from './lifestyleCatalog';
+import { EquippedDeskGear3D, EquippedVehicle3D } from './EquippedLifestyleProps3D';
+import { WalletLedgerModal, type WalletTransactionDTO } from './WalletLedgerModal';
 
 type CameraPresetKey = 'overview' | 'entrance' | 'reception' | 'bu1' | 'bu2' | 'bu3' | 'bu4';
 
@@ -1880,7 +1900,45 @@ export function X3MOfficeScene({
     return `${dayName} · 08:00 AM`;
   });
   const [liveWalletBalance, setLiveWalletBalance] = useState<number | undefined>(walletBalance);
+  const [livePerformanceScore, setLivePerformanceScore] = useState<number | undefined>(performanceScore);
+  const [liveMandatoryPendingCount, setLiveMandatoryPendingCount] = useState<number | null>(null);
+  const [officeEngagementScore, setOfficeEngagementScore] = useState<number>(() => {
+    if (typeof window === 'undefined') return 75;
+    try {
+      const saved = Number(window.localStorage.getItem('x3m_office_engagement_v1'));
+      if (Number.isFinite(saved) && saved >= 0 && saved <= 100) return Math.round(saved);
+    } catch { }
+    return 75;
+  });
+
+  const adjustOfficeEngagement = useCallback(
+    (delta: number) => {
+      setOfficeEngagementScore((prev) => {
+        const next = Math.max(0, Math.min(100, Math.round(prev + delta)));
+        try {
+          window.localStorage.setItem('x3m_office_engagement_v1', String(next));
+        } catch { }
+        return next;
+      });
+      if (hasEmployeeRecord) {
+        fetch('/api/hr/state', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'adjust_engagement', delta: Math.round(delta) })
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (typeof data?.hrState?.officeEngagementScore === 'number') {
+              setOfficeEngagementScore(data.hrState.officeEngagementScore);
+            }
+          })
+          .catch(() => { });
+      }
+    },
+    [hasEmployeeRecord]
+  );
   const [attributes, setAttributes] = useState<PlayerAttributes>(DEFAULT_PLAYER_ATTRIBUTES);
+  const [attributesHydrated, setAttributesHydrated] = useState(false);
   const [moveCommand, setMoveCommand] = useState<MoveCommand | null>(null);
   const [destMarker, setDestMarker] = useState<{ pos: THREE.Vector3; active: boolean } | null>(null);
   const [seatedState, setSeatedState] = useState<{
@@ -1900,6 +1958,39 @@ export function X3MOfficeScene({
   const [leavePromptOpen, setLeavePromptOpen] = useState(false);
   const [promotionModalOpen, setPromotionModalOpen] = useState(false);
   const [lifestyleOpen, setLifestyleOpen] = useState(false);
+  const [collectionOpen, setCollectionOpen] = useState(false);
+  const [walletLedgerOpen, setWalletLedgerOpen] = useState(false);
+  const [walletLedgerLoading, setWalletLedgerLoading] = useState(false);
+  const [walletTransactions, setWalletTransactions] = useState<WalletTransactionDTO[]>([]);
+  const [walletAssetValue, setWalletAssetValue] = useState(0);
+  const [walletNetWorth, setWalletNetWorth] = useState(walletBalance ?? 0);
+  const [collectionFocusId, setCollectionFocusId] = useState<string | null>(null);
+  const [equippedLifestyle, setEquippedLifestyle] = useState<EquippedLifestyleState>({});
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem('x3m_lifestyle_equipped_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          setEquippedLifestyle(parsed as EquippedLifestyleState);
+        }
+      }
+    } catch {
+      // Ignore malformed stored records
+    }
+  }, []);
+  const [rightControlsWidth, setRightControlsWidth] = useState<number | undefined>(undefined);
+  const rightControlsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = rightControlsRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const syncWidth = () => setRightControlsWidth(Math.round(el.getBoundingClientRect().width));
+    syncWidth();
+    const ro = new ResizeObserver(syncWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
   const [ownedLifestyleIds, setOwnedLifestyleIds] = useState<string[]>([]);
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1917,16 +2008,31 @@ export function X3MOfficeScene({
   }, []);
   const [careerHistoryOpen, setCareerHistoryOpen] = useState(false);
   const [attendanceLogOpen, setAttendanceLogOpen] = useState(false);
+  const [hrRecordsOpen, setHrRecordsOpen] = useState(false);
+  const [hrRecords, setHrRecords] = useState<
+    Array<{
+      id: string;
+      actionType: string;
+      severity: number;
+      reason: string;
+      status: string;
+      issuedAt: string;
+    }>
+  >([]);
   const [attendanceRecords, setAttendanceRecords] = useState<
     Array<{
       dayKey: string;
       dayName: string;
       gameDay: number;
       checkedInAt: string;
-      status: 'On Time' | 'Late' | 'Weekend Shift' | 'Weekend Visit';
+      status: 'On Time' | 'Late' | 'Missed' | 'Weekend Shift' | 'Weekend Visit';
       recordedAtIso: string;
     }>
   >([]);
+  const attendanceRecordsRef = useRef(attendanceRecords);
+  useEffect(() => {
+    attendanceRecordsRef.current = attendanceRecords;
+  }, [attendanceRecords]);
   useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
@@ -1950,7 +2056,32 @@ export function X3MOfficeScene({
   const [eligibilityLoading, setEligibilityLoading] = useState(false);
   const [lastLeaveCycle, setLastLeaveCycle] = useState<number>(() => {
     if (typeof window === 'undefined') return 0;
-    return parseInt(window.localStorage.getItem('x3m_last_leave_cycle_45') || '0', 10) || 0;
+    return parseInt(window.localStorage.getItem('x3m_last_leave_cycle_60') || '0', 10) || 0;
+  });
+  const [activeLeave, setActiveLeave] = useState<{
+    startDay: number;
+    endDay: number;
+    days: 2 | 5 | 7;
+    leaveType: string;
+    voluntaryOfficeDay?: number | null;
+  } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = window.localStorage.getItem('x3m_active_leave_v1');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (
+        parsed &&
+        typeof parsed.startDay === 'number' &&
+        typeof parsed.endDay === 'number' &&
+        typeof parsed.days === 'number'
+      ) {
+        return parsed;
+      }
+    } catch {
+      // Ignore malformed stored leave state
+    }
+    return null;
   });
   const rewardBurstTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const outdoorWalkIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -2026,16 +2157,21 @@ export function X3MOfficeScene({
   const gameClockRef = useRef<{
     dayKey: string;
     dayName: string;
+    gameDay: number;
     hour: number;
     minute: number;
     isWeekend: boolean;
   }>({
     dayKey: `Day ${hiredGameDay}`,
     dayName: 'Wednesday',
+    gameDay: hiredGameDay,
     hour: 8,
     minute: 0,
     isWeekend: false
   });
+  const workdayLedgersRef = useRef<Record<string, WorkdayEnergyLedger>>({});
+  const [clockSnapshot, setClockSnapshot] = useState<WorkdayClockSnapshot | null>(null);
+  const clockReadyRef = useRef(!hasEmployeeRecord);
   const [clockReady, setClockReady] = useState(!hasEmployeeRecord);
   const [isAfterHours, setIsAfterHours] = useState(false);
   const isAfterHoursRef = useRef(false);
@@ -2067,7 +2203,34 @@ export function X3MOfficeScene({
     };
   }, []);
   const dwellSinceRef = useRef<number>(Date.now());
-  const firedEventsRef = useRef<Set<string>>(new Set());
+  const firedEventsRef = useRef<Set<string>>(
+    (() => {
+      if (typeof window === 'undefined') return new Set<string>();
+      try {
+        const raw = window.localStorage.getItem('x3m_fired_events_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            return new Set<string>(parsed.filter((k): k is string => typeof k === 'string'));
+          }
+        }
+      } catch {
+        // Ignore malformed cache
+      }
+      return new Set<string>();
+    })()
+  );
+  const markEventFired = useCallback((key: string) => {
+    firedEventsRef.current.add(key);
+    if (typeof window !== 'undefined') {
+      try {
+        const list = Array.from(firedEventsRef.current).slice(-120);
+        window.localStorage.setItem('x3m_fired_events_v1', JSON.stringify(list));
+      } catch {
+        // Ignore storage quota issues
+      }
+    }
+  }, []);
   const eventCooldownUntilRef = useRef<Record<string, number>>({});
   const nextRandomEventAtRef = useRef<number>(Date.now() + 60000);
   const activeEventRef = useRef<AgencyEncounter | null>(null);
@@ -2194,6 +2357,7 @@ export function X3MOfficeScene({
         | 'weekend_work_agree'
         | 'weekend_work_refuse'
         | 'weekend_work_miss'
+        | 'missed_checkin'
         | 'bu_brainstorm_miss'
         | 'work_review_miss',
       delta: number
@@ -2225,6 +2389,7 @@ export function X3MOfficeScene({
           tgit_miss: 'Missed TGIT Session',
           weekend_work_refuse: 'Weekend Work Declined',
           weekend_work_miss: 'Missed Weekend Work Call',
+          missed_checkin: 'Missed Daily Check-In',
           bu_brainstorm_miss: 'Brainstorm Skipped',
           work_review_miss: 'Work Review Missed'
         };
@@ -2260,6 +2425,96 @@ export function X3MOfficeScene({
     [hasEmployeeRecord, hiredGameDay]
   );
 
+  // Hydrate server-authoritative wallet, marketplace collection, equipped gear, and HR state on mount
+  const refreshWalletFromServer = useCallback(
+    async (showLoader = false) => {
+      if (!hasEmployeeRecord) return;
+      if (showLoader) setWalletLedgerLoading(true);
+      try {
+        const r = await fetch('/api/wallet');
+        if (!r.ok) return;
+        const data = await r.json();
+        if (typeof data?.wallet?.balance === 'number') {
+          setLiveWalletBalance(data.wallet.balance);
+        }
+        if (typeof data?.wallet?.assetValue === 'number') {
+          setWalletAssetValue(data.wallet.assetValue);
+        }
+        if (typeof data?.wallet?.netWorth === 'number') {
+          setWalletNetWorth(data.wallet.netWorth);
+        }
+        if (Array.isArray(data?.transactions)) {
+          setWalletTransactions(data.transactions);
+        }
+        if (Array.isArray(data?.ownedSlugs)) {
+          setOwnedLifestyleIds(data.ownedSlugs);
+        }
+        if (data?.equipped && typeof data.equipped === 'object') {
+          setEquippedLifestyle(data.equipped as EquippedLifestyleState);
+        }
+      } catch {
+        // Keep local UI state on transient offline errors
+      } finally {
+        if (showLoader) setWalletLedgerLoading(false);
+      }
+    },
+    [hasEmployeeRecord]
+  );
+
+  useEffect(() => {
+    if (!hasEmployeeRecord) return;
+    void refreshWalletFromServer(false);
+    fetch('/api/hr/state')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        const hr = data?.hrState;
+        if (!hr) return;
+        if (Array.isArray(hr.attendanceRecords)) {
+          setAttendanceRecords(hr.attendanceRecords);
+        }
+        if (typeof hr.officeEngagementScore === 'number') {
+          setOfficeEngagementScore(hr.officeEngagementScore);
+        }
+        if (typeof hr.lastLeaveCycle === 'number') {
+          setLastLeaveCycle(hr.lastLeaveCycle);
+        }
+        if (hr.activeLeave) {
+          setActiveLeave(hr.activeLeave);
+        }
+      })
+      .catch(() => { });
+  }, [hasEmployeeRecord, refreshWalletFromServer]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const rawAttributes = window.localStorage.getItem(PLAYER_ATTRIBUTES_STORAGE_KEY);
+      if (rawAttributes) {
+        setAttributes(normalizePlayerAttributes(JSON.parse(rawAttributes)));
+      }
+    } catch {
+      // Ignore malformed stored attributes
+    }
+    try {
+      const rawLedgers = window.localStorage.getItem(WORKDAY_LEDGER_STORAGE_KEY);
+      if (rawLedgers) {
+        workdayLedgersRef.current = normalizeWorkdayLedgers(JSON.parse(rawLedgers));
+      }
+    } catch {
+      // Ignore malformed stored workday ledgers
+    }
+    setAttributesHydrated(true);
+  }, []);
+
+  useEffect(() => {
+    if (!attributesHydrated || typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem(PLAYER_ATTRIBUTES_STORAGE_KEY, JSON.stringify(attributes));
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [attributes, attributesHydrated]);
+
   // Sync authoritative server clock + wallet gently on mount and periodically for stipulated & random timing
   useEffect(() => {
     if (!hasEmployeeRecord) return;
@@ -2271,10 +2526,14 @@ export function X3MOfficeScene({
       clockIsWeekend?: boolean,
       clockHour?: number,
       clockMinute?: number,
-      clockDayOfWeek?: string
+      clockDayOfWeek?: string,
+      clockGameDay?: number
     ) => {
       if (formattedDate) {
         gameClockRef.current.dayKey = formattedDate;
+      }
+      if (typeof clockGameDay === 'number' && Number.isFinite(clockGameDay)) {
+        gameClockRef.current.gameDay = Math.max(1, Math.floor(clockGameDay));
       }
       const dayMatch = formattedDate?.match(/\((Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\)/i);
       if (clockDayOfWeek) {
@@ -2302,6 +2561,29 @@ export function X3MOfficeScene({
           ? clockIsWeekend
           : /saturday|sunday/i.test(gameClockRef.current.dayName);
       gameClockRef.current.isWeekend = detectedWeekend;
+      clockReadyRef.current = true;
+      setClockSnapshot((prev) => {
+        const next: WorkdayClockSnapshot = {
+          dayKey: gameClockRef.current.dayKey,
+          dayName: gameClockRef.current.dayName,
+          gameDay: gameClockRef.current.gameDay,
+          hour: gameClockRef.current.hour,
+          minute: gameClockRef.current.minute,
+          isWeekend: detectedWeekend
+        };
+        if (
+          prev &&
+          prev.dayKey === next.dayKey &&
+          prev.dayName === next.dayName &&
+          prev.gameDay === next.gameDay &&
+          prev.hour === next.hour &&
+          prev.minute === next.minute &&
+          prev.isWeekend === next.isWeekend
+        ) {
+          return prev;
+        }
+        return next;
+      });
 
       // Official X3M working hours: 8:00 AM (480 min) to 5:30 PM (1050 min)
       const minsInDay = gameClockRef.current.hour * 60 + gameClockRef.current.minute;
@@ -2421,6 +2703,7 @@ export function X3MOfficeScene({
         .then((data) => {
           if (!active) return;
           if (!data?.clock) {
+            clockReadyRef.current = true;
             setClockReady(true);
             return;
           }
@@ -2456,21 +2739,22 @@ export function X3MOfficeScene({
           if (typeof data.clock.currentDay === 'number') {
             const gDay = data.clock.currentDay;
             setCurrentGameDay(gDay);
-            const cycle = Math.floor(gDay / 45);
+            const daysPostOnboarding = Math.max(0, gDay - hiredGameDay);
+            const cycle = Math.floor(daysPostOnboarding / 60);
             const savedCycle =
               typeof window !== 'undefined'
-                ? parseInt(window.localStorage.getItem('x3m_last_leave_cycle_45') || '0', 10) || 0
+                ? parseInt(window.localStorage.getItem('x3m_last_leave_cycle_60') || '0', 10) || 0
                 : 0;
             const deferredCycle =
               typeof window !== 'undefined'
-                ? parseInt(window.localStorage.getItem('x3m_leave_deferred_cycle_45') || '0', 10) || 0
+                ? parseInt(window.localStorage.getItem('x3m_leave_deferred_cycle_60') || '0', 10) || 0
                 : 0;
             if (cycle >= 1 && cycle > savedCycle && leaveNotifiedCycleRef.current < cycle) {
               leaveNotifiedCycleRef.current = cycle;
               pushAgencyNotification({
                 type: 'SYSTEM',
-                title: '45-Day Leave Window Open',
-                message: `You have completed 45 game days at X3M Ideas (Day ${gDay}) and are eligible to apply for 2, 5, or 7 days of paid leave.`
+                title: '60-Day Leave Window Open',
+                message: `You have completed 60 game days post-onboarding at X3M Ideas (Day ${gDay}) and are eligible to apply for 2, 5, or 7 days of paid leave.`
               });
               if (deferredCycle < cycle) {
                 setLeavePromptOpen(true);
@@ -2483,12 +2767,16 @@ export function X3MOfficeScene({
             data.clock.isWeekend,
             data.clock.currentHour,
             data.clock.currentMinute,
-            data.clock.dayOfWeek
+            data.clock.dayOfWeek,
+            data.clock.currentDay
           );
           setClockReady(true);
         })
         .catch(() => {
-          if (active) setClockReady(true);
+          if (active) {
+            clockReadyRef.current = true;
+            setClockReady(true);
+          }
         });
     };
 
@@ -2510,16 +2798,7 @@ export function X3MOfficeScene({
   }, [hasEmployeeRecord, pushAgencyNotification]);
 
   const adjustAttributes = useCallback((delta: Partial<PlayerAttributes>) => {
-    setAttributes((prev) => ({
-      energy: Math.max(0, Math.min(100, prev.energy + (delta.energy ?? 0))),
-      creativity: Math.max(0, Math.min(100, prev.creativity + (delta.creativity ?? 0))),
-      criticalThinking: Math.max(
-        0,
-        Math.min(100, prev.criticalThinking + (delta.criticalThinking ?? 0))
-      ),
-      communication: Math.max(0, Math.min(100, prev.communication + (delta.communication ?? 0))),
-      mentalHealth: Math.max(0, Math.min(100, prev.mentalHealth + (delta.mentalHealth ?? 0)))
-    }));
+    setAttributes((prev) => applyPlayerAttributeDelta(prev, delta));
   }, []);
 
   const showTimedReaction = useCallback((msg: string, durationMs = 3800) => {
@@ -2529,6 +2808,129 @@ export function X3MOfficeScene({
       setDockReaction(null);
     }, durationMs);
   }, []);
+
+  const persistWorkdayLedgers = useCallback(
+    (ledgers: Record<string, WorkdayEnergyLedger>) => {
+      workdayLedgersRef.current = ledgers;
+      if (typeof window === 'undefined') return;
+      try {
+        window.localStorage.setItem(WORKDAY_LEDGER_STORAGE_KEY, JSON.stringify(ledgers));
+      } catch {
+        // Ignore storage quota issues
+      }
+    },
+    []
+  );
+
+  const recordOfficeActivity = useCallback(
+    (activity: WorkdayActivityKey) => {
+      if (!clockReadyRef.current) return;
+      const clock = gameClockRef.current;
+      if (clock.isWeekend || !isWeekdayGameDay(clock.gameDay, clock.dayName)) return;
+      const dayKey = clock.dayKey || `Day ${clock.gameDay}`;
+      const existing = workdayLedgersRef.current[dayKey];
+      if (existing?.settled) return;
+      const baseLedger =
+        existing ??
+        createWorkdayLedger({
+          dayKey,
+          dayName: clock.dayName,
+          gameDay: clock.gameDay
+        });
+      const nextLedger = recordActivityInLedger(baseLedger, activity);
+      if (existing && nextLedger === existing) return;
+      persistWorkdayLedgers(
+        pruneWorkdayLedgers({
+          ...workdayLedgersRef.current,
+          [dayKey]: nextLedger
+        })
+      );
+    },
+    [persistWorkdayLedgers]
+  );
+
+  const recordOfficeCheckIn = useCallback(() => {
+    if (!clockReadyRef.current) return;
+    const clock = gameClockRef.current;
+    if (clock.isWeekend || !isWeekdayGameDay(clock.gameDay, clock.dayName)) return;
+    const dayKey = clock.dayKey || `Day ${clock.gameDay}`;
+    const existing = workdayLedgersRef.current[dayKey];
+    if (existing?.settled || existing?.checkedIn) return;
+    const baseLedger =
+      existing ??
+      createWorkdayLedger({
+        dayKey,
+        dayName: clock.dayName,
+        gameDay: clock.gameDay
+      });
+    const nextLedger = markWorkdayCheckedIn(baseLedger);
+    if (existing && nextLedger === existing) return;
+    persistWorkdayLedgers(
+      pruneWorkdayLedgers({
+        ...workdayLedgersRef.current,
+        [dayKey]: nextLedger
+      })
+    );
+  }, [persistWorkdayLedgers]);
+
+  // Settle every weekday ledger once the server clock passes 5:30 PM or rolls to a new day.
+  useEffect(() => {
+    if (!clockSnapshot) return;
+    const dueLedgers = Object.values(workdayLedgersRef.current)
+      .filter((ledger) => shouldSettleWorkdayLedger(ledger, clockSnapshot))
+      .sort((a, b) => a.gameDay - b.gameDay);
+    if (dueLedgers.length === 0) return;
+
+    const settledAtIso = new Date().toISOString();
+    const nextLedgers: Record<string, WorkdayEnergyLedger> = { ...workdayLedgersRef.current };
+    let totalDepletion = 0;
+    let latestActive:
+      | { ledger: WorkdayEnergyLedger; breakdown: ReturnType<typeof computeWorkdayEnergyBreakdown> }
+      | null = null;
+
+    for (const ledger of dueLedgers) {
+      const breakdown = computeWorkdayEnergyBreakdown(ledger);
+      totalDepletion += breakdown.totalDepletion;
+      if (breakdown.active) {
+        latestActive = { ledger, breakdown };
+      }
+      nextLedgers[ledger.dayKey] = {
+        ...ledger,
+        settled: true,
+        settledDepletion: breakdown.totalDepletion,
+        settledAtIso
+      };
+    }
+
+    persistWorkdayLedgers(pruneWorkdayLedgers(nextLedgers));
+
+    if (totalDepletion > 0 && latestActive) {
+      const { ledger, breakdown } = latestActive;
+      const parts = [`base ${breakdown.baseDrain}`];
+      if (breakdown.workDrain > 0) parts.push(`work ${breakdown.workDrain}`);
+      if (breakdown.interactionDrain > 0) parts.push(`interactions ${breakdown.interactionDrain}`);
+      if (breakdown.restRecovery > 0) parts.push(`breaks -${breakdown.restRecovery}`);
+      const settledWorkdayCount = dueLedgers.filter((due) =>
+        isWeekdayGameDay(due.gameDay, due.dayName)
+      ).length;
+      const dayCountNote =
+        settledWorkdayCount > 1 ? `${settledWorkdayCount} workdays settled. ` : '';
+      showTimedReaction(
+        `End of workday: energy -${totalDepletion} (${parts.join(', ')}).`,
+        6200
+      );
+      pushAgencyNotification({
+        type: 'SYSTEM',
+        title: `End of Workday · Energy -${totalDepletion}`,
+        message: `${dayCountNote}${ledger.dayName} at X3M Ideas left you drained: ${parts.join(', ')}. Total energy lost: ${totalDepletion}. Rest up before tomorrow.`
+      });
+    } else if (latestActive) {
+      showTimedReaction(
+        'End of workday: your water, meals and breaks kept your energy steady.',
+        5600
+      );
+    }
+  }, [clockSnapshot, persistWorkdayLedgers, pushAgencyNotification, showTimedReaction]);
 
   const dismissOtherPopups = useCallback(
     (
@@ -2547,6 +2949,8 @@ export function X3MOfficeScene({
         | 'leave_prompt'
         | 'promotion'
         | 'lifestyle'
+        | 'collection'
+        | 'wallet_ledger'
     ) => {
       if (keep !== 'event') setActiveEvent(null);
       if (keep !== 'object') setActiveObjectPopup(null);
@@ -2563,6 +2967,8 @@ export function X3MOfficeScene({
       if (keep !== 'leave_prompt') setLeavePromptOpen(false);
       if (keep !== 'promotion') setPromotionModalOpen(false);
       if (keep !== 'lifestyle') setLifestyleOpen(false);
+      if (keep !== 'collection') setCollectionOpen(false);
+      if (keep !== 'wallet_ledger') setWalletLedgerOpen(false);
       setShowMoveTip(false);
       setMobileAreaMenuOpen(false);
     },
@@ -2613,8 +3019,9 @@ export function X3MOfficeScene({
     const scheduler = setInterval(() => {
       const { dayKey, dayName, hour, minute, isWeekend } = gameClockRef.current;
 
-      // While out of office or visiting on a voluntary chill weekend, pause all typical in-office events
+      // While out of office, on approved leave, or visiting on a voluntary chill weekend, pause all typical in-office events & check-in penalties
       if (
+        isOnApprovedLeaveTodayRef.current ||
         weekendStatusRef.current === 'out_of_office' ||
         weekendStatusRef.current === 'pending' ||
         weekendStatusRef.current === 'voluntary_weekend' ||
@@ -2623,10 +3030,87 @@ export function X3MOfficeScene({
         return;
       }
 
+      // Stipulated 9:30 AM Check-In Reminder (weekdays only, if player hasn't checked in yet)
+      const hasCheckedInToday = attendanceRecordsRef.current.some((r) => r.dayKey === dayKey);
+      const checkInRemKey = `${dayKey}_checkin_reminder_930`;
+      if (
+        !isWeekend &&
+        Boolean(dayKey) &&
+        !hasCheckedInToday &&
+        hour === 9 &&
+        minute >= 30 &&
+        !firedEventsRef.current.has(checkInRemKey)
+      ) {
+        markEventFired(checkInRemKey);
+        pushAgencyNotification({
+          type: 'SYSTEM',
+          title: 'Check-In Reminder · 9:30 AM',
+          message: `You haven't checked in for ${dayName} yet. Please check in before 10:00 AM to avoid missing the workday and a ₦50,000 wallet deduction.`
+        });
+        showTimedReaction(
+          'Reminder: Check in before 10:00 AM to avoid a ₦50,000 missed workday deduction.',
+          4800
+        );
+      }
+
+      // Stipulated 10:00 AM Missed Check-In Penalty (weekdays only -> -₦50,000 + inbox notice + HR Hub log)
+      const checkInMissKey = `${dayKey}_checkin_missed_1000`;
+      if (
+        !isWeekend &&
+        Boolean(dayKey) &&
+        !hasCheckedInToday &&
+        hour >= 10 &&
+        !firedEventsRef.current.has(checkInMissKey)
+      ) {
+        markEventFired(checkInMissKey);
+        const missedRecord = {
+          dayKey,
+          dayName,
+          gameDay: currentGameDay,
+          checkedInAt: '—',
+          status: 'Missed' as const,
+          recordedAtIso: new Date().toISOString()
+        };
+        setAttendanceRecords((prev) => {
+          if (prev.some((r) => r.dayKey === dayKey)) return prev;
+          const updated = [missedRecord, ...prev].slice(0, 60);
+          if (typeof window !== 'undefined') {
+            try {
+              window.localStorage.setItem('x3m_attendance_records_v1', JSON.stringify(updated));
+            } catch {
+              // Ignore storage quota issues
+            }
+          }
+          return updated;
+        });
+        applyWalletEvent('missed_checkin', -50000);
+        if (hasEmployeeRecord) {
+          fetch('/api/hr/state', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'miss_checkin',
+              dayKey,
+              dayName,
+              gameDay: currentGameDay
+            })
+          }).catch(() => { });
+        }
+        pushAgencyNotification({
+          type: 'SYSTEM',
+          title: `Missed Check-In · -₦50,000 (${dayName})`,
+          message: `You did not check in before 10:00 AM for ${dayName} (Day ${currentGameDay}). You have missed the workday and ₦50,000 has been deducted from your wallet.`
+        });
+        showTimedReaction(
+          `Missed check-in for ${dayName} — -₦50,000 deducted from your wallet.`,
+          5600
+        );
+      }
+
       // Stipulated 9:45 AM BU Alignment Notification Reminder (weekdays only)
       const alignRemKey = `${dayKey}_bu_alignment_reminder`;
       if (!isWeekend && hour === 9 && minute >= 45 && !firedEventsRef.current.has(alignRemKey)) {
-        firedEventsRef.current.add(alignRemKey);
+        markEventFired(alignRemKey);
         pushAgencyNotification({
           type: 'SYSTEM',
           title: 'BU Alignment Reminder · 10:00 AM',
@@ -2642,7 +3126,7 @@ export function X3MOfficeScene({
         minute >= 15 &&
         !firedEventsRef.current.has(tgitRemKey)
       ) {
-        firedEventsRef.current.add(tgitRemKey);
+        markEventFired(tgitRemKey);
         pushAgencyNotification({
           type: 'SYSTEM',
           title: 'TGIT Reminder · 4:30 PM',
@@ -2665,7 +3149,7 @@ export function X3MOfficeScene({
       // Stipulated 10:00 AM BU Morning Alignment ("Brainstorming session is on now") + Inbox log (weekdays only)
       const alignKey = `${dayKey}_bu_alignment`;
       if (!isWeekend && hour === 10 && !firedEventsRef.current.has(alignKey)) {
-        firedEventsRef.current.add(alignKey);
+        markEventFired(alignKey);
         pushAgencyNotification({
           type: 'SYSTEM',
           title: 'Morning Alignment · Brainstorming session is on now',
@@ -2676,10 +3160,106 @@ export function X3MOfficeScene({
         return;
       }
 
+      // Weekly Monday Brief Drop (Monday between 11:00 AM and 1:00 PM) -> "New brief alert" + 7 in-game day deadline
+      const weeklyBriefKey = `${dayKey}_weekly_brief_drop`;
+      const weeklyDropOffsetMin = (currentGameDay * 37) % 115; // spreads naturally across 11:00 AM - 12:55 PM
+      const minsSince11am = (hour - 11) * 60 + minute;
+      if (
+        dayName.toLowerCase() === 'monday' &&
+        hour >= 11 &&
+        hour < 13 &&
+        minsSince11am >= weeklyDropOffsetMin &&
+        !firedEventsRef.current.has(weeklyBriefKey)
+      ) {
+        markEventFired(weeklyBriefKey);
+        agencySound.playPopup();
+        if (hasEmployeeRecord) {
+          fetch('/api/briefs/drop', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'weekly' })
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((dropData: { dropped?: boolean; title?: string | null } | null) => {
+              const briefLabel = dropData?.title ? `"${dropData.title}"` : 'your new weekly brief';
+              pushAgencyNotification({
+                type: 'HR_NOTICE',
+                title: 'New brief alert',
+                message: `Weekly Brief Drop: ${briefLabel} is now live in Client Briefs. Deadline: 7 in-game days (75% pass mark, up to 2 retries).`
+              });
+              showTimedReaction('New brief alert! Check My inbox or Client Briefs (7-day deadline).', 4800);
+              return fetch('/api/briefs/assignments');
+            })
+            .then((r) => (r && r.ok ? r.json() : null))
+            .then((ovData: { overview?: EmployeeAssessmentOverviewDTO } | null) => {
+              if (ovData?.overview) {
+                const { mandatoryRequired, mandatoryCompleted } = ovData.overview.summary;
+                setLiveMandatoryPendingCount(Math.max(0, mandatoryRequired - mandatoryCompleted));
+              }
+            })
+            .catch(() => {
+              pushAgencyNotification({
+                type: 'HR_NOTICE',
+                title: 'New brief alert',
+                message:
+                  'Your weekly campaign brief has dropped in Client Briefs! Deadline: 7 in-game days (75% pass mark, up to 2 retries).'
+              });
+            });
+        } else {
+          pushAgencyNotification({
+            type: 'HR_NOTICE',
+            title: 'New brief alert',
+            message:
+              'Your weekly campaign brief has dropped in Client Briefs! Deadline: 7 in-game days.'
+          });
+          showTimedReaction('New brief alert! Check My inbox or Client Briefs.', 4500);
+        }
+      }
+
+      // Mid-Week Generic Brief Drop (Wednesday between 11:00 AM and 1:00 PM) -> Ad Industry & X3M Quiz (+₦20,000)
+      const midweekBriefKey = `${dayKey}_midweek_brief_drop`;
+      const midweekDropOffsetMin = (currentGameDay * 29) % 110;
+      if (
+        dayName.toLowerCase() === 'wednesday' &&
+        hour >= 11 &&
+        hour < 13 &&
+        minsSince11am >= midweekDropOffsetMin &&
+        !firedEventsRef.current.has(midweekBriefKey)
+      ) {
+        markEventFired(midweekBriefKey);
+        agencySound.playPopup();
+        if (hasEmployeeRecord) {
+          fetch('/api/briefs/drop', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'midweek' })
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((dropData: { dropped?: boolean; title?: string | null; reward?: number } | null) => {
+              const briefLabel = dropData?.title ? `"${dropData.title}"` : 'Mid-Week Agency Pulse';
+              const rewardText = `₦${(dropData?.reward ?? 20000).toLocaleString()}`;
+              pushAgencyNotification({
+                type: 'HR_NOTICE',
+                title: 'New brief alert · Mid-Week Brief',
+                message: `${briefLabel} just dropped! Complete this mid-week Ad Industry & X3M brief at 75%+ to earn ${rewardText} and boost your promotion performance review.`
+              });
+              showTimedReaction(`Mid-Week Brief dropped! Earn ${rewardText} in Client Briefs.`, 5000);
+            })
+            .catch(() => {
+              pushAgencyNotification({
+                type: 'HR_NOTICE',
+                title: 'New brief alert · Mid-Week Brief',
+                message:
+                  'A mid-week Ad Industry & X3M Ideas brief has dropped! Pass at 75%+ to earn ₦20,000 and boost your promotion review.'
+              });
+            });
+        }
+      }
+
       // Stipulated 1:00 PM - 2:00 PM Lunch Time (every day, floats above character)
       const lunchKey = `${dayKey}_lunch_time`;
       if (hour === 13 && !firedEventsRef.current.has(lunchKey)) {
-        firedEventsRef.current.add(lunchKey);
+        markEventFired(lunchKey);
         presentEvent(LUNCH_TIME_EVENT);
         nextRandomEventAtRef.current = now + 75000 + Math.random() * 40000;
         return;
@@ -2693,7 +3273,7 @@ export function X3MOfficeScene({
         minute >= 30 &&
         !firedEventsRef.current.has(tgitKey)
       ) {
-        firedEventsRef.current.add(tgitKey);
+        markEventFired(tgitKey);
         pushAgencyNotification({
           type: 'SYSTEM',
           title: "TGIT Is Live · Thank God It's Thursday!",
@@ -2787,7 +3367,7 @@ export function X3MOfficeScene({
         presentEvent(chosen);
       } else if (chosen.id === 'ceo_walkby') {
         // Strictly once per in-game day; can stroll across any part of the office OR near the player
-        firedEventsRef.current.add(ceoDayKey);
+        markEventFired(ceoDayKey);
         const officeWalkAnchors: [number, number, number][] = [
           [-5.5, 0, 3.6], // Reception corridor
           [-0.6, 0, -1.8], // Central hub / snooker aisle
@@ -2871,7 +3451,7 @@ export function X3MOfficeScene({
     }, 6000);
 
     return () => clearInterval(scheduler);
-  }, [assignedDesk.deskPos, assignedDesk.unitCode, jobTitle, presentEvent, pushAgencyNotification, showTimedReaction]);
+  }, [applyWalletEvent, assignedDesk.deskPos, assignedDesk.unitCode, currentGameDay, jobTitle, markEventFired, presentEvent, pushAgencyNotification, showTimedReaction]);
 
   // Choreography during arrival walk-in + live seat proximity + 20-min spaced dynamic NPC passing exchanges
   const handleWalkProgress = useCallback(
@@ -2886,6 +3466,10 @@ export function X3MOfficeScene({
         Math.hypot(pos.x - assignedDesk.deskPos[0], pos.z - assignedDesk.deskPos[2]),
         Math.hypot(pos.x - assignedDesk.seatPos[0], pos.z - assignedDesk.seatPos[2])
       );
+      if (!isWalking && shouldWalkInRef.current && distToDeskOrSeat <= 2.85) {
+        shouldWalkInRef.current = false;
+        setShouldWalkIn(false);
+      }
       const isNearSeat = !shouldWalkInRef.current && distToDeskOrSeat <= 2.85;
       if (isNearSeat !== nearAssignedSeatRef.current) {
         nearAssignedSeatRef.current = isNearSeat;
@@ -2941,6 +3525,7 @@ export function X3MOfficeScene({
           const greeting = isVoluntaryWeekend
             ? pickRandomWeekendPassingGreeting()
             : pickRandomPassingGreeting(npc.id);
+          recordOfficeActivity('passing_greeting');
           setPassingGreeting({ npcId: npc.id, ...greeting });
           if (passingGreetingTimerRef.current) clearTimeout(passingGreetingTimerRef.current);
           passingGreetingTimerRef.current = setTimeout(() => {
@@ -2950,10 +3535,16 @@ export function X3MOfficeScene({
         }
       }
     },
-    [assignedDesk.deskPos]
+    [assignedDesk.deskPos, recordOfficeActivity]
   );
 
   const handleFirstMove = useCallback(() => {
+    // If player takes manual joystick control during an arrival walk-in (e.g. weekend or leave walk-in),
+    // immediately exit walk-in lock so seat proximity & office popups work normally.
+    if (shouldWalkInRef.current) {
+      shouldWalkInRef.current = false;
+      setShouldWalkIn(false);
+    }
     if (moveTipShownRef.current) return;
     moveTipShownRef.current = true;
     setMoveTipText(
@@ -3053,6 +3644,10 @@ export function X3MOfficeScene({
       const res = findOfficePath(startFrom, new THREE.Vector3(...dest));
       if (!res.valid) return;
 
+      if (shouldWalkInRef.current) {
+        shouldWalkInRef.current = false;
+        setShouldWalkIn(false);
+      }
       setSeatedState(null);
       setActiveProp(null);
       setIsFirstBUArrival(false);
@@ -3115,6 +3710,10 @@ export function X3MOfficeScene({
         Math.hypot(hitPoint.x - assignedDesk.seatPos[0], hitPoint.z - assignedDesk.seatPos[2]) <= 2.3;
 
       if (clickedOwnSeat) {
+        if (shouldWalkInRef.current) {
+          shouldWalkInRef.current = false;
+          setShouldWalkIn(false);
+        }
         setColleagueSpeech(null);
         setActiveObjectPopup(null);
         setActiveEvent(null);
@@ -3144,6 +3743,10 @@ export function X3MOfficeScene({
       const res = findOfficePath(startFrom, hitPoint);
       if (!res.valid) return;
 
+      if (shouldWalkInRef.current) {
+        shouldWalkInRef.current = false;
+        setShouldWalkIn(false);
+      }
       setSeatedState(null);
       setActiveProp(null);
       setIsFirstBUArrival(false);
@@ -3181,6 +3784,7 @@ export function X3MOfficeScene({
       } else {
         adjustAttributes(isWater ? { energy: 7, mentalHealth: 5 } : { energy: 10, creativity: 2 });
       }
+      recordOfficeActivity(isWater ? 'rest_water' : 'rest_coffee');
       showTimedReaction(
         isWellnessWater
           ? 'Refreshed with chilled water at the dispenser! (+15 Energy)'
@@ -3202,6 +3806,7 @@ export function X3MOfficeScene({
         standPos: [-5.35, 0, 6.7]
       });
       adjustAttributes({ energy: 4, mentalHealth: 6 });
+      recordOfficeActivity('rest_break');
       showTimedReaction('Seated on the Reception lounge sofa.');
       return;
     }
@@ -3233,6 +3838,7 @@ export function X3MOfficeScene({
         adjustAttributes({ energy: 15, mentalHealth: 7, communication: 2 });
         showTimedReaction('Taking crisp break shots on the snooker table! (+15 Energy)', 5000);
       }
+      recordOfficeActivity('rest_snooker');
       if (actionPropTimerRef.current) clearTimeout(actionPropTimerRef.current);
       actionPropTimerRef.current = setTimeout(() => setActiveProp(null), 5400);
       return;
@@ -3256,6 +3862,7 @@ export function X3MOfficeScene({
         });
         agencySound.playRefresh();
         adjustAttributes({ energy: 15, mentalHealth: 8 });
+        recordOfficeActivity('rest_break');
         showTimedReaction('Refreshed and energized after your desk break! (+15 Energy)', 4200);
       }, 7500);
       return;
@@ -3266,6 +3873,7 @@ export function X3MOfficeScene({
       const npc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
       npcProximityCooldownRef.current[npc.id] = Date.now();
       setPassingGreeting(null);
+      recordOfficeActivity('conversation');
       setColleagueSpeech({
         npc,
         turns:
@@ -3278,6 +3886,9 @@ export function X3MOfficeScene({
     }
 
     if (pendingAct === 'lead_work_review' || pendingAct === 'lead_alignment_chat') {
+      recordOfficeActivity(
+        pendingAct === 'lead_work_review' ? 'meeting_review' : 'meeting_lead_chat'
+      );
       const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
       const baseNpc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
       const lead = resolveLeadForPlayer(jobTitle, unitKey);
@@ -3297,6 +3908,7 @@ export function X3MOfficeScene({
     }
 
     if (pendingAct === 'bu_brainstorm_session') {
+      recordOfficeActivity('meeting_brainstorm');
       const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
       const baseNpc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
       const lead = resolveLeadForPlayer(jobTitle, unitKey);
@@ -3318,6 +3930,7 @@ export function X3MOfficeScene({
     }
 
     if (pendingAct === 'bu_dry_run') {
+      recordOfficeActivity('meeting_dry_run');
       const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
       const baseNpc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
       const lead = resolveLeadForPlayer(jobTitle, unitKey);
@@ -3340,6 +3953,7 @@ export function X3MOfficeScene({
     }
 
     if (pendingAct === 'bu_alignment_huddle') {
+      recordOfficeActivity('meeting_alignment');
       const unitKey = (assignedDesk.unitCode as 'BU1' | 'BU2' | 'BU3' | 'BU4') || 'BU2';
       const baseNpc = BU_COLLEAGUES[unitKey] ?? BU_COLLEAGUES.BU2;
       const lead = resolveLeadForPlayer(jobTitle, unitKey);
@@ -3361,6 +3975,7 @@ export function X3MOfficeScene({
     }
 
     if (pendingAct === 'tgit_center') {
+      recordOfficeActivity('meeting_tgit');
       showTimedReaction('TGIT is live! Mingling with the whole X3M crew at the center hub!', 5000);
       return;
     }
@@ -3387,6 +4002,7 @@ export function X3MOfficeScene({
       setMealOnDesk(mType);
       setActiveProp('eating');
       adjustAttributes({ energy: 14, mentalHealth: 6 });
+      recordOfficeActivity('rest_meal');
       showTimedReaction(
         mType === 'breakfast'
           ? 'Enjoying your breakfast plate at your desk!'
@@ -3472,6 +4088,7 @@ export function X3MOfficeScene({
       } else {
         npcProximityCooldownRef.current[stoppedNearOtherNpc.id] = now;
         setPassingGreeting(null);
+        recordOfficeActivity('conversation');
         setColleagueSpeech({
           npc: stoppedNearOtherNpc,
           turns: pickRandomConversation(stoppedNearOtherNpc, gameClockRef.current),
@@ -3480,7 +4097,7 @@ export function X3MOfficeScene({
         return;
       }
     }
-  }, [adjustAttributes, assignedDesk, finishBuAlignmentHuddle, jobTitle, showTimedReaction, walkToSpot]);
+  }, [adjustAttributes, assignedDesk, finishBuAlignmentHuddle, jobTitle, recordOfficeActivity, showTimedReaction, walkToSpot]);
 
   const handleManualMoveStop = useCallback(() => {
     if (shouldWalkInRef.current || colleagueSpeechRef.current) return;
@@ -3523,6 +4140,7 @@ export function X3MOfficeScene({
       }
       setPassingGreeting(null);
       setDockContext(null);
+      recordOfficeActivity('conversation');
       setColleagueSpeech({
         npc: stoppedNearOtherNpc,
         turns: isVoluntaryWeekendStop
@@ -3531,7 +4149,7 @@ export function X3MOfficeScene({
         step: 0
       });
     }
-  }, [assignedDesk.deskPos, assignedDesk.unitCode]);
+  }, [assignedDesk.deskPos, assignedDesk.unitCode, recordOfficeActivity]);
 
   const handleManualMoveStart = useCallback(() => {
     pendingZoneRef.current = null;
@@ -3571,6 +4189,7 @@ export function X3MOfficeScene({
           standPos: assignedDesk.standPos
         });
         adjustAttributes({ creativity: 3, criticalThinking: 3, energy: -4 });
+        recordOfficeActivity('desk_work');
         showTimedReaction('Locked in at your desk — working on your computer!');
         // Auto-hide the floating seat dock cleanly after max 10 seconds (8s)
         if (seatDockHideTimerRef.current) clearTimeout(seatDockHideTimerRef.current);
@@ -3595,7 +4214,7 @@ export function X3MOfficeScene({
         showTimedReaction(action.reaction);
       }
     },
-    [adjustAttributes, assignedDesk, isFirstBUArrival, showTimedReaction, walkToSpot]
+    [adjustAttributes, assignedDesk, isFirstBUArrival, recordOfficeActivity, showTimedReaction, walkToSpot]
   );
 
   const handleObjectAction = useCallback(
@@ -3645,6 +4264,7 @@ export function X3MOfficeScene({
           setMealOnDesk('breakfast');
           setActiveProp('eating');
           adjustAttributes({ energy: 14, mentalHealth: 6 });
+          recordOfficeActivity('rest_meal');
           if (mealTimerRef.current) clearTimeout(mealTimerRef.current);
           mealTimerRef.current = setTimeout(() => {
             setActiveProp(null);
@@ -3880,6 +4500,7 @@ export function X3MOfficeScene({
           setMealOnDesk('lunch_home');
           setActiveProp('eating');
           adjustAttributes({ energy: 14, mentalHealth: 6 });
+          recordOfficeActivity('rest_meal');
           if (mealTimerRef.current) clearTimeout(mealTimerRef.current);
           mealTimerRef.current = setTimeout(() => {
             setActiveProp(null);
@@ -3957,6 +4578,7 @@ export function X3MOfficeScene({
       playerName,
       presentEvent,
       pushAgencyNotification,
+      recordOfficeActivity,
       showTimedReaction,
       unitName,
       walkToSpot
@@ -4136,9 +4758,10 @@ export function X3MOfficeScene({
         )
       );
       adjustAttributes({ creativity: 4, criticalThinking: 4, communication: 3 });
+      recordOfficeActivity('brief_submitted');
       showTimedReaction(`Brief "${target.title}" submitted! Score: ${score}/100.`, 4500);
     },
-    [adjustAttributes, jobTitle, pendingBriefs, showTimedReaction, trackName]
+    [adjustAttributes, jobTitle, pendingBriefs, recordOfficeActivity, showTimedReaction, trackName]
   );
 
   const isWeekendNow =
@@ -4196,13 +4819,85 @@ export function X3MOfficeScene({
     });
 
     agencySound.playClick();
+    recordOfficeCheckIn();
+    if (hasEmployeeRecord) {
+      fetch('/api/hr/state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'check_in',
+          dayKey: dayKeyNow,
+          dayName: dayNameNow,
+          gameDay: currentGameDay,
+          checkedInAt: timePart,
+          status
+        })
+      }).catch(() => { });
+    }
     showTimedReaction(`Checked in for ${dayNameNow} at ${timePart} · ${status}`, 4200);
     pushAgencyNotification({
       type: 'SYSTEM',
       title: `Attendance Checked In · ${status}`,
       message: `Your attendance for ${dayNameNow} (Day ${currentGameDay}) was recorded at ${timePart} in HR Hub.`
     });
-  }, [attendanceRecords, currentGameDay, liveClockLabel, pushAgencyNotification, showTimedReaction]);
+  }, [attendanceRecords, currentGameDay, hasEmployeeRecord, liveClockLabel, pushAgencyNotification, recordOfficeCheckIn, showTimedReaction]);
+
+  const handleOpenCollection = useCallback(
+    (focusItemId?: string) => {
+      dismissOtherPopups('collection');
+      setCollectionFocusId(focusItemId ?? null);
+      setCollectionOpen(true);
+    },
+    [dismissOtherPopups]
+  );
+
+  const handleToggleEquipLifestyle = useCallback(
+    (item: LifestyleItem) => {
+      setEquippedLifestyle((prev) => {
+        const isAlreadyEquipped = prev[item.slot] === item.id;
+        const next: EquippedLifestyleState = { ...prev };
+        if (isAlreadyEquipped) {
+          delete next[item.slot];
+        } else {
+          next[item.slot] = item.id;
+        }
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem('x3m_lifestyle_equipped_v1', JSON.stringify(next));
+          } catch {
+            // Ignore storage quota issues
+          }
+        }
+        agencySound.playClick();
+        showTimedReaction(
+          isAlreadyEquipped
+            ? `Removed ${item.name}.`
+            : item.category === 'fashion'
+              ? `Now wearing ${item.name}!`
+              : item.category === 'vehicles'
+                ? `${item.name} parked outside in the office car park!`
+                : `Now using ${item.name}!`,
+          3800
+        );
+        return next;
+      });
+      if (hasEmployeeRecord) {
+        fetch('/api/marketplace/equip', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ slug: item.id })
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (data?.equipped && typeof data.equipped === 'object') {
+              setEquippedLifestyle(data.equipped as EquippedLifestyleState);
+            }
+          })
+          .catch(() => { });
+      }
+    },
+    [hasEmployeeRecord, showTimedReaction]
+  );
 
   const playerGradeLevelNumber = resolvePlayerGradeLevel(
     liveGradeLevel,
@@ -4210,7 +4905,7 @@ export function X3MOfficeScene({
   );
 
   const handlePurchaseLifestyleItem = useCallback(
-    (item: LifestyleItem) => {
+    async (item: LifestyleItem) => {
       if (ownedLifestyleIds.includes(item.id)) return;
       if (playerGradeLevelNumber < item.minLevel) {
         showTimedReaction(
@@ -4228,7 +4923,33 @@ export function X3MOfficeScene({
         return;
       }
 
-      setLiveWalletBalance((prev) => Math.max(0, (prev ?? 0) - item.price));
+      let serverBalance: number | null = null;
+      if (hasEmployeeRecord) {
+        try {
+          const res = await fetch('/api/marketplace/purchase', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ slug: item.id })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            showTimedReaction(data?.error || `Could not purchase ${item.name}.`, 4200);
+            return;
+          }
+          if (typeof data?.newBalance === 'number') serverBalance = data.newBalance;
+          if (data?.transaction) {
+            setWalletTransactions((prev) => [data.transaction as WalletTransactionDTO, ...prev].slice(0, 50));
+          }
+          void refreshWalletFromServer(false);
+        } catch {
+          showTimedReaction(`Network error while purchasing ${item.name}. Please try again.`, 4200);
+          return;
+        }
+      }
+
+      setLiveWalletBalance((prev) =>
+        serverBalance !== null ? serverBalance : Math.max(0, (prev ?? 0) - item.price)
+      );
       agencySound.playPenalty();
       setRewardBurst({
         id: Date.now(),
@@ -4265,32 +4986,176 @@ export function X3MOfficeScene({
       });
     },
     [
+      hasEmployeeRecord,
       liveWalletBalance,
       ownedLifestyleIds,
       playerGradeLevelNumber,
       pushAgencyNotification,
+      refreshWalletFromServer,
       showTimedReaction
     ]
   );
 
   const resolvedPlayerLead = resolveLeadForPlayer(jobTitle, assignedDesk.unitCode);
-  const pendingBriefsCount = pendingBriefs.filter((b) => b.status === 'pending').length;
+  const fallbackPendingBriefsCount = pendingBriefs.filter((b) => b.status === 'pending').length;
+  const pendingBriefsCount =
+    hasEmployeeRecord && liveMandatoryPendingCount !== null
+      ? liveMandatoryPendingCount
+      : fallbackPendingBriefsCount;
+  const isOnApprovedLeaveToday = Boolean(
+    activeLeave && currentGameDay >= activeLeave.startDay && currentGameDay <= activeLeave.endDay
+  );
+  const isOnApprovedLeaveTodayRef = useRef<boolean>(isOnApprovedLeaveToday);
+  isOnApprovedLeaveTodayRef.current = isOnApprovedLeaveToday;
+  const isVoluntaryInOfficeOnLeave = Boolean(
+    isOnApprovedLeaveToday && activeLeave?.voluntaryOfficeDay === currentGameDay
+  );
+  const isLeaveOutOfOffice = isOnApprovedLeaveToday && !isVoluntaryInOfficeOnLeave;
+
+  const cheekyLeaveMessages = [
+    'Out of office, phone on DND, and Lagos traffic can wait. Recharge mode fully activated!',
+    'Soft life in progress — if it is urgent, tell the client to circle back when your energy bar is 100%.',
+    'Currently on leave & unbothered. Enjoy the break — or sneak into the office if you miss the crew!'
+  ];
+  const activeLeaveCheekyNote = cheekyLeaveMessages[currentGameDay % cheekyLeaveMessages.length];
+
   const isOutOfOffice =
+    isLeaveOutOfOffice ||
     weekendStatus === 'out_of_office' ||
     (isAfterHours && weekendStatus !== 'working' && weekendStatus !== 'voluntary_weekend');
 
-  const leaveCycleNow = Math.floor(currentGameDay / 45);
-  const isLeaveEligible = currentGameDay >= 45 && leaveCycleNow > lastLeaveCycle;
+  const checkBriefDeadlineAlerts = useCallback(
+    (overview: EmployeeAssessmentOverviewDTO) => {
+      if (typeof window === 'undefined') return;
+      const now = Date.now();
+      for (const b of overview.assignments) {
+        if (b.status !== 'PENDING') continue;
+        const dueMs = new Date(b.dueAt).getTime();
+        if (!Number.isFinite(dueMs)) continue;
+        const diffMs = dueMs - now;
+        if (diffMs <= 0) {
+          const k = `x3m_brief_overdue_${b.assignmentId}`;
+          if (window.localStorage.getItem(k) === '1') continue;
+          window.localStorage.setItem(k, '1');
+          pushAgencyNotification({
+            type: 'HR_NOTICE',
+            title: `Brief Overdue · ${b.title}`,
+            message: `"${b.title}" has passed its deadline. Submit in Client Briefs as soon as possible — late submissions are flagged for review.`
+          });
+        } else if (diffMs <= 24 * 60 * 60 * 1000) {
+          const k = `x3m_brief_24h_reminded_${b.assignmentId}`;
+          if (window.localStorage.getItem(k) === '1') continue;
+          window.localStorage.setItem(k, '1');
+          const hrsLeft = Math.max(1, Math.ceil(diffMs / (60 * 60 * 1000)));
+          pushAgencyNotification({
+            type: 'SYSTEM',
+            title: `Brief Deadline Reminder · ${hrsLeft}h Left`,
+            message: `"${b.title}" is due in under 24 hours (~${hrsLeft}h left). Open Client Briefs to submit before it becomes overdue.`
+          });
+        }
+      }
+    },
+    [pushAgencyNotification]
+  );
+
+  // Hydrate live assessment briefs count & aggregate score on mount for signed-in employees
+  useEffect(() => {
+    if (!hasEmployeeRecord) return;
+    let active = true;
+    fetch('/api/briefs/assignments')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { overview?: EmployeeAssessmentOverviewDTO } | null) => {
+        if (!active || !data?.overview) return;
+        const { mandatoryRequired, mandatoryCompleted, aggregateScore } = data.overview.summary;
+        setLiveMandatoryPendingCount(Math.max(0, mandatoryRequired - mandatoryCompleted));
+        if (typeof aggregateScore === 'number' && mandatoryCompleted > 0) {
+          setLivePerformanceScore(aggregateScore);
+        }
+        checkBriefDeadlineAlerts(data.overview);
+      })
+      .catch(() => { });
+    return () => {
+      active = false;
+    };
+  }, [hasEmployeeRecord, checkBriefDeadlineAlerts]);
+
+  const handleLiveBriefOverviewLoaded = useCallback(
+    (overview: EmployeeAssessmentOverviewDTO) => {
+      const { mandatoryRequired, mandatoryCompleted, aggregateScore } = overview.summary;
+      setLiveMandatoryPendingCount(Math.max(0, mandatoryRequired - mandatoryCompleted));
+      if (typeof aggregateScore === 'number' && mandatoryCompleted > 0) {
+        setLivePerformanceScore(aggregateScore);
+      }
+      checkBriefDeadlineAlerts(overview);
+    },
+    [checkBriefDeadlineAlerts]
+  );
+
+  const handleBriefAttemptGraded = useCallback(
+    (result: BriefAttemptResultDTO, briefTitle: string) => {
+      setLivePerformanceScore(result.newPerformanceScore);
+      if (typeof result.newWalletBalance === 'number') {
+        setLiveWalletBalance(result.newWalletBalance);
+      }
+
+      if (result.rewardCredited > 0) {
+        setWalletPulse('credit');
+        setTimeout(() => setWalletPulse(null), 1500);
+
+        setRewardBurst({
+          id: Date.now(),
+          amount: result.rewardCredited,
+          label: `Brief Completed · ${result.score}%`
+        });
+        if (rewardBurstTimerRef.current) clearTimeout(rewardBurstTimerRef.current);
+        rewardBurstTimerRef.current = setTimeout(() => {
+          setRewardBurst(null);
+        }, 3200);
+      }
+
+      adjustAttributes({
+        creativity: result.passed ? 5 : 2,
+        criticalThinking: result.passed ? 5 : 2,
+        communication: result.passed ? 3 : 1,
+        energy: -4
+      });
+      recordOfficeActivity('brief_graded');
+
+      pushAgencyNotification({
+        type: 'HR_NOTICE',
+        title: `Brief Graded · ${result.score}% (${briefTitle})`,
+        message: result.passed
+          ? `${resolvedPlayerLead.name} reviewed your submission for "${briefTitle}" — you scored ${result.score}% (Passed!)${result.rewardCredited > 0 ? ` and earned ₦${result.rewardCredited.toLocaleString()}` : ''}.`
+          : `${resolvedPlayerLead.name} reviewed "${briefTitle}" — you scored ${result.score}% (Target: ${result.minRequiredScore}%). ${result.canRetry ? 'You have 1 retry attempt remaining.' : 'All attempts used.'}`
+      });
+
+      showTimedReaction(
+        result.passed
+          ? `Brief passed with ${result.score}%! Aggregate score: ${result.newPerformanceScore}%.`
+          : `Brief scored ${result.score}%. ${result.canRetry ? 'Review feedback and retry!' : 'Keep pushing on your next briefs.'}`,
+        4800
+      );
+    },
+    [adjustAttributes, pushAgencyNotification, recordOfficeActivity, resolvedPlayerLead.name, showTimedReaction]
+  );
+
+  const daysSinceOnboarding = Math.max(0, currentGameDay - hiredGameDay);
+  const leaveCycleNow = Math.floor(daysSinceOnboarding / 60);
+  const isLeaveEligible = daysSinceOnboarding >= 60 && leaveCycleNow > lastLeaveCycle;
   const daysUntilNextLeave = isLeaveEligible
     ? 0
-    : Math.max(1, (Math.max(leaveCycleNow, lastLeaveCycle) + 1) * 45 - currentGameDay);
+    : Math.max(1, (Math.max(leaveCycleNow, lastLeaveCycle) + 1) * 60 - daysSinceOnboarding);
 
-  // Step 1 & 2: Fetch live promotion eligibility whenever HR Hub or Promotion modal opens
+  // Step 1 & 2: Fetch live promotion eligibility + HR records whenever HR Hub or Promotion modal opens
   useEffect(() => {
     if ((!careerDrawerOpen && !promotionModalOpen) || !hasEmployeeRecord) return;
     let active = true;
     setEligibilityLoading(true);
-    fetch('/api/career/eligibility')
+    fetch(
+      `/api/career/eligibility?attendancePercent=${encodeURIComponent(
+        String(attendancePercent)
+      )}&engagementScore=${encodeURIComponent(String(officeEngagementScore))}`
+    )
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (!active || !data?.eligibility) return;
@@ -4300,15 +5165,22 @@ export function X3MOfficeScene({
       .finally(() => {
         if (active) setEligibilityLoading(false);
       });
+    fetch('/api/hr/records')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !Array.isArray(data?.records)) return;
+        setHrRecords(data.records);
+      })
+      .catch(() => { });
     return () => {
       active = false;
     };
-  }, [careerDrawerOpen, promotionModalOpen, hasEmployeeRecord]);
+  }, [careerDrawerOpen, promotionModalOpen, hasEmployeeRecord, attendancePercent, officeEngagementScore]);
 
-  // Regressive energy depletion if player has not gone on leave for a long time after the 45-day due date
+  // Regressive energy depletion if player has not gone on leave for a long time after the 60-day due date
   useEffect(() => {
     if (!hasEmployeeRecord || !isLeaveEligible) return;
-    const dueDay = (lastLeaveCycle + 1) * 45;
+    const dueDay = hiredGameDay + (lastLeaveCycle + 1) * 60;
     const daysOverdue = currentGameDay - dueDay;
     if (daysOverdue <= 2) return;
 
@@ -4373,6 +5245,7 @@ export function X3MOfficeScene({
         }
         brainstormPenalizedRef.current = true;
         applyWalletEvent('bu_brainstorm', 5000);
+        adjustOfficeEngagement(8);
         adjustAttributes({ creativity: 5, criticalThinking: 3, communication: 3, energy: -3 });
         setBuAlignmentUnit(unitKey);
         walkToSpot([standX, npc.position[1], standZ], faceYaw, 'bu_brainstorm_session');
@@ -4382,10 +5255,11 @@ export function X3MOfficeScene({
           reviewMissTimerRef.current = null;
         }
         reviewPenalizedRef.current = true;
+        adjustOfficeEngagement(8);
         walkToSpot([standX, npc.position[1], standZ], faceYaw, 'lead_work_review');
       }
     },
-    [adjustAttributes, applyWalletEvent, assignedDesk.unitCode, dismissOtherPopups, showTimedReaction, walkToSpot]
+    [adjustAttributes, adjustOfficeEngagement, applyWalletEvent, assignedDesk.unitCode, dismissOtherPopups, showTimedReaction, walkToSpot]
   );
 
   const handleMissedInboxSession = useCallback(
@@ -4394,17 +5268,19 @@ export function X3MOfficeScene({
         if (!brainstormPenalizedRef.current) {
           brainstormPenalizedRef.current = true;
           applyWalletEvent('bu_brainstorm_miss', -5000);
+          adjustOfficeEngagement(-10);
           showTimedReaction('Missed brainstorm session (-₦5,000 deducted).', 4500);
         }
       } else {
         if (!reviewPenalizedRef.current) {
           reviewPenalizedRef.current = true;
           applyWalletEvent('work_review_miss', -5000);
+          adjustOfficeEngagement(-10);
           showTimedReaction('Missed work review session (-₦5,000 deducted).', 4500);
         }
       }
     },
-    [applyWalletEvent, showTimedReaction]
+    [adjustOfficeEngagement, applyWalletEvent, showTimedReaction]
   );
 
   const handlePromotionCompleted = useCallback(
@@ -4448,11 +5324,25 @@ export function X3MOfficeScene({
         5500
       );
 
-      // Refresh eligibility for the next track level
-      fetch('/api/career/eligibility')
+      // Refresh eligibility & assign briefs for the new career level
+      fetch(
+        `/api/career/eligibility?attendancePercent=${encodeURIComponent(
+          String(attendancePercent)
+        )}&engagementScore=${encodeURIComponent(String(officeEngagementScore))}`
+      )
         .then((r) => (r.ok ? r.json() : null))
         .then((data) => {
           if (data?.eligibility) setCareerEligibility(data.eligibility);
+        })
+        .catch(() => { });
+
+      fetch('/api/briefs/assignments')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data: { overview?: EmployeeAssessmentOverviewDTO } | null) => {
+          if (data?.overview) {
+            const { mandatoryRequired, mandatoryCompleted } = data.overview.summary;
+            setLiveMandatoryPendingCount(Math.max(0, mandatoryRequired - mandatoryCompleted));
+          }
         })
         .catch(() => { });
     },
@@ -4502,9 +5392,10 @@ export function X3MOfficeScene({
       });
       agencySound.playRefresh();
       adjustAttributes({ energy: 15, mentalHealth: 8 });
+      recordOfficeActivity('rest_break');
       showTimedReaction('Refreshed and energized after your desk break! (+15 Energy)', 4200);
     }, 7500);
-  }, [adjustAttributes, assignedDesk.seatPos, assignedDesk.seatRotY, assignedDesk.standPos, showTimedReaction]);
+  }, [adjustAttributes, assignedDesk.seatPos, assignedDesk.seatRotY, assignedDesk.standPos, recordOfficeActivity, showTimedReaction]);
 
   const handleConfirmWellnessAction = useCallback(
     (action: WellnessActionKey) => {
@@ -4633,6 +5524,7 @@ export function X3MOfficeScene({
     setIsFirstBUArrival(false);
     agencySound.playRefresh();
     adjustAttributes({ energy: 15, mentalHealth: 8 });
+    recordOfficeActivity('rest_walk');
     showTimedReaction('Refreshed from your outdoor walk! Heading back to your desk (+15 Energy).', 4800);
 
     // Walk smoothly from road -> compound gate -> Reception -> BU seat
@@ -4656,15 +5548,47 @@ export function X3MOfficeScene({
       targetRotY: assignedDesk.seatRotY
     });
     setFollowPlayer(true);
-  }, [adjustAttributes, assignedDesk.seatRotY, assignedDesk.standPos, showTimedReaction]);
+  }, [adjustAttributes, assignedDesk.seatRotY, assignedDesk.standPos, recordOfficeActivity, showTimedReaction]);
+
+  const formatGameDayWithWeekday = useCallback((dayNum: number) => {
+    const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    const weekday = days[(Math.max(1, dayNum) - 1) % 7];
+    return `Day ${dayNum} (${weekday})`;
+  }, []);
 
   const handleSubmitLeaveApplication = useCallback(
     (leaveType: string, days: 2 | 5 | 7, note: string) => {
-      const cycle = Math.max(1, Math.floor(currentGameDay / 45));
+      const daysPost = Math.max(0, currentGameDay - hiredGameDay);
+      const cycle = Math.max(1, Math.floor(daysPost / 60));
+      const startDay = currentGameDay + 1;
+      const endDay = currentGameDay + days;
+      const returnDay = endDay + 1;
+      const nextLeave = {
+        startDay,
+        endDay,
+        days,
+        leaveType,
+        voluntaryOfficeDay: null as number | null
+      };
+
       setLastLeaveCycle(cycle);
+      setActiveLeave(nextLeave);
       if (typeof window !== 'undefined') {
-        window.localStorage.setItem('x3m_last_leave_cycle_45', String(cycle));
-        window.localStorage.setItem('x3m_leave_deferred_cycle_45', String(cycle));
+        window.localStorage.setItem('x3m_last_leave_cycle_60', String(cycle));
+        window.localStorage.setItem('x3m_leave_deferred_cycle_60', String(cycle));
+        window.localStorage.setItem('x3m_active_leave_v1', JSON.stringify(nextLeave));
+      }
+      if (hasEmployeeRecord) {
+        fetch('/api/hr/state', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'apply_leave',
+            leaveType,
+            days,
+            currentGameDay
+          })
+        }).catch(() => { });
       }
       setLeaveModalOpen(false);
       setLeavePromptOpen(false);
@@ -4674,27 +5598,75 @@ export function X3MOfficeScene({
       pushAgencyNotification({
         type: 'HR_NOTICE',
         title: `Leave Approved · ${days} Days (${leaveType})`,
-        message: `Your ${days}-day ${leaveType} has been approved by ${resolvedPlayerLead.name}.${note ? ` Handover note: "${note}"` : ''}`
+        message: `Your ${days}-day ${leaveType} has been approved by ${resolvedPlayerLead.name}. Your leave starts tomorrow on ${formatGameDayWithWeekday(startDay)} and ends on ${formatGameDayWithWeekday(endDay)} (resume on ${formatGameDayWithWeekday(returnDay)}).${note ? ` Handover note: "${note}"` : ''}`
       });
       showTimedReaction(
-        `${days}-day leave approved! Energy +${energyGain} & Mental Health +${mentalGain} restored.`,
-        5200
+        `Leave approved! Starts tomorrow (${formatGameDayWithWeekday(startDay)}) through ${formatGameDayWithWeekday(endDay)}.`,
+        5600
       );
     },
-    [adjustAttributes, currentGameDay, pushAgencyNotification, resolvedPlayerLead.name, showTimedReaction]
+    [
+      adjustAttributes,
+      currentGameDay,
+      formatGameDayWithWeekday,
+      hiredGameDay,
+      pushAgencyNotification,
+      resolvedPlayerLead.name,
+      showTimedReaction
+    ]
   );
 
-  const handleDeferLeavePrompt = useCallback(() => {
-    const cycle = Math.max(1, Math.floor(currentGameDay / 45));
+  const handleComeToOfficeOnLeave = useCallback(() => {
+    if (!activeLeave) return;
+    const updated = { ...activeLeave, voluntaryOfficeDay: currentGameDay };
+    setActiveLeave(updated);
     if (typeof window !== 'undefined') {
-      window.localStorage.setItem('x3m_leave_deferred_cycle_45', String(cycle));
+      window.localStorage.setItem('x3m_active_leave_v1', JSON.stringify(updated));
+    }
+    if (hasEmployeeRecord) {
+      fetch('/api/hr/state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'visit_on_leave', currentGameDay })
+      }).catch(() => { });
+    }
+    agencySound.playClick();
+    dismissOtherPopups();
+    // Walk in cleanly from outside through gate -> front door -> office -> assigned seat
+    enteredBuildingRef.current = false;
+    firstBUArrivalDoneRef.current = true;
+    setIsFirstBUArrival(false);
+    setSeatedState(null);
+    setActiveProp(null);
+    setPreset('entrance');
+    setWalkKey((k) => k + 1);
+    shouldWalkInRef.current = true;
+    setShouldWalkIn(true);
+    showTimedReaction(
+      'Dropping by the office while on leave! No check-in penalty or forced meetings today.',
+      4800
+    );
+  }, [activeLeave, currentGameDay, dismissOtherPopups, showTimedReaction]);
+
+  const handleDeferLeavePrompt = useCallback(() => {
+    const daysPost = Math.max(0, currentGameDay - hiredGameDay);
+    const cycle = Math.max(1, Math.floor(daysPost / 60));
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem('x3m_leave_deferred_cycle_60', String(cycle));
+    }
+    if (hasEmployeeRecord) {
+      fetch('/api/hr/state', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'defer_leave', currentGameDay })
+      }).catch(() => { });
     }
     setLeavePromptOpen(false);
     showTimedReaction(
-      'No problem — your 45-day leave stays open in HR Hub whenever you are ready.',
+      'No problem — your 60-day leave stays open in HR Hub whenever you are ready.',
       4200
     );
-  }, [currentGameDay, showTimedReaction]);
+  }, [currentGameDay, hiredGameDay, showTimedReaction]);
 
   return (
     <div className="fixed inset-0 w-full h-full overflow-hidden bg-[#141820] select-none">
@@ -4770,6 +5742,8 @@ export function X3MOfficeScene({
           <CreativeDirectorWalkbyNPC active={cdWalkingActive} deskPos={assignedDesk.deskPos} />
           <SteveBabaekoWalkbyNPC active={ceoWalkingActive} anchorPos={ceoAnchorPos} />
           <DeskMealPlate3D deskPos={assignedDesk.deskPos} mealType={mealOnDesk} />
+          <EquippedDeskGear3D deskPos={assignedDesk.deskPos} equipped={equippedLifestyle} />
+          <EquippedVehicle3D vehicleId={equippedLifestyle.vehicle} />
           <ChowdeckDeliveryScene3D visible={chowdeckArrived} />
           <AssignedDeskIndicator3D deskPos={assignedDesk.deskPos} seatPos={assignedDesk.seatPos} />
           <DestinationMarker3D marker={destMarker} />
@@ -4846,6 +5820,7 @@ export function X3MOfficeScene({
               activeProp={activeProp}
               walkLoadingProgress={walkLoadingProgress}
               appearance={appearance}
+              equippedLifestyle={equippedLifestyle}
               playerPosRef={playerPosRef}
               joystickRef={joystickRef}
               onWalkProgress={handleWalkProgress}
@@ -4891,8 +5866,8 @@ export function X3MOfficeScene({
       {/* =====================================================================
           INTEGRATED AGENCY HUD + DASHBOARD ELEMENTS (RESPONSIVE TOP BAR)
           ===================================================================== */}
-      <header className="pointer-events-none fixed top-3 left-3 right-3 sm:top-4 sm:left-4 sm:right-4 z-20 flex flex-col gap-2">
-        <div className="flex items-center justify-between gap-2 sm:gap-3">
+      <header className="pointer-events-none fixed top-3 left-3 right-3 sm:top-4 sm:left-4 sm:right-4 z-20 flex flex-col gap-[9px]">
+        <div className="flex items-start justify-between gap-2 sm:gap-3">
           {/* Left: Player Identity + Grade + Employment Status */}
           <div className="pointer-events-auto flex items-center gap-2 sm:gap-3 px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-2xl bg-[#11151E]/88 backdrop-blur-xl border border-white/15 shadow-elevation-3 min-w-0">
             <Link
@@ -4925,7 +5900,7 @@ export function X3MOfficeScene({
               <div className="text-[10px] sm:text-[11px] font-body text-white/70 truncate max-w-[140px] sm:max-w-none">
                 {jobTitle || 'X3M Ideas HQ'}
                 {unitCode ? ` · ${unitCode}` : ''}
-                {typeof performanceScore === 'number' ? ` · Score ${Math.round(performanceScore)}%` : ''}
+                {typeof livePerformanceScore === 'number' ? ` · Score ${Math.round(livePerformanceScore)}%` : ''}
               </div>
             </div>
           </div>
@@ -4951,22 +5926,29 @@ export function X3MOfficeScene({
               {typeof liveWalletBalance === 'number' && (
                 <>
                   <div className="h-4 w-px bg-white/15" />
-                  <div
-                    className={`transition-all duration-300 ${walletPulse === 'credit'
-                        ? 'scale-110 drop-shadow-[0_0_12px_rgba(16,185,129,0.85)]'
-                        : walletPulse === 'debit'
-                          ? 'scale-95 drop-shadow-[0_0_12px_rgba(244,63,94,0.85)]'
-                          : ''
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dismissOtherPopups('wallet_ledger');
+                      setWalletLedgerOpen(true);
+                      void refreshWalletFromServer(true);
+                    }}
+                    title="Open Wallet & Transaction Ledger"
+                    className={`cursor-pointer hover:opacity-90 transition-all duration-300 ${walletPulse === 'credit'
+                      ? 'scale-110 drop-shadow-[0_0_12px_rgba(16,185,129,0.85)]'
+                      : walletPulse === 'debit'
+                        ? 'scale-95 drop-shadow-[0_0_12px_rgba(244,63,94,0.85)]'
+                        : ''
                       }`}
                   >
                     <span className="text-white/55 mr-1">Wallet:</span>
                     <span
-                      className={`font-display font-bold transition-colors duration-300 ${walletPulse === 'debit' ? 'text-rose-400' : 'text-emerald-400'
+                      className={`font-display font-bold underline decoration-dotted underline-offset-4 transition-colors duration-300 ${walletPulse === 'debit' ? 'text-rose-400' : 'text-emerald-400'
                         }`}
                     >
                       ₦{liveWalletBalance.toLocaleString()}
                     </span>
-                  </div>
+                  </button>
                 </>
               )}
             </div>
@@ -5000,11 +5982,34 @@ export function X3MOfficeScene({
               </div>
             )}
 
+            {isVoluntaryInOfficeOnLeave && (
+              <div className="pointer-events-auto flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#11151E]/92 backdrop-blur-xl border border-teal-400/45 shadow-elevation-3 text-white">
+                <span className="w-2 h-2 rounded-full bg-teal-400 shrink-0" />
+                <span className="text-[11px] font-display font-bold tracking-wide text-teal-200 whitespace-nowrap">
+                  On Leave · Visiting Office
+                </span>
+              </div>
+            )}
+
             {isOutOfOffice && (
-              <div className="pointer-events-auto flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#11151E]/92 backdrop-blur-xl border border-indigo-400/45 shadow-elevation-3 text-white">
-                <span className="w-2 h-2 rounded-full bg-indigo-400 shrink-0" />
-                <span className="text-[11px] font-display font-bold tracking-wide text-indigo-200 whitespace-nowrap">
-                  Out of office - Closed for the day
+              <div
+                className={`pointer-events-auto flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#11151E]/92 backdrop-blur-xl shadow-elevation-3 text-white border ${
+                  isLeaveOutOfOffice ? 'border-emerald-400/45' : 'border-indigo-400/45'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    isLeaveOutOfOffice ? 'bg-emerald-400' : 'bg-indigo-400'
+                  }`}
+                />
+                <span
+                  className={`text-[11px] font-display font-bold tracking-wide whitespace-nowrap ${
+                    isLeaveOutOfOffice ? 'text-emerald-200' : 'text-indigo-200'
+                  }`}
+                >
+                  {isLeaveOutOfOffice
+                    ? `Currently on leave · Back Day ${(activeLeave?.endDay ?? currentGameDay) + 1}`
+                    : 'Out of office - Closed for the day'}
                 </span>
                 <button
                   type="button"
@@ -5021,13 +6026,16 @@ export function X3MOfficeScene({
           </div>
 
           {/* Right: Sound Toggle, Career/History Drawer Toggle, Email Inbox, Sign Out */}
-          <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          <div
+            ref={rightControlsRef}
+            className="pointer-events-auto flex items-center gap-1.5 sm:gap-2.5 shrink-0"
+          >
             <button
               type="button"
               onClick={toggleOfficeAudio}
               aria-label={audioMuted ? 'Unmute Game Sound' : 'Mute Game Sound'}
               title={audioMuted ? 'Enable Game Sound' : 'Mute Game Sound'}
-              className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#11151E]/88 hover:bg-[#1E2433] backdrop-blur-xl border border-white/15 text-white transition-colors shadow-elevation-2 cursor-pointer"
+              className="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#11151E]/88 hover:bg-[#1E2433] backdrop-blur-xl border border-white/15 text-white transition-colors shadow-elevation-2 cursor-pointer"
             >
               {audioMuted ? (
                 <VolumeX className="w-4 h-4 text-white/55" />
@@ -5076,36 +6084,69 @@ export function X3MOfficeScene({
               </span>
             )}
             {typeof liveWalletBalance === 'number' && (
-              <span className="font-display font-bold text-emerald-400">
+              <button
+                type="button"
+                onClick={() => {
+                  dismissOtherPopups('wallet_ledger');
+                  setWalletLedgerOpen(true);
+                  void refreshWalletFromServer(true);
+                }}
+                className="font-display font-bold text-emerald-400 underline decoration-dotted underline-offset-2 cursor-pointer"
+                title="View Wallet & Transaction Ledger"
+              >
                 ₦{liveWalletBalance.toLocaleString()}
-              </span>
+              </button>
             )}
           </div>
         </div>
-        {/* Second Header Row: Left = Energy & Core Attributes + Weekday Check-In | Right = Lifestyle (under HR Hub, Inbox & Sign Out) */}
-        <div className="flex items-start justify-between gap-2.5 flex-wrap">
+        {/* Second Header Row: Left = Energy & Core Attributes + Top-Aligned Weekday Check-In | Right = Lifestyle and Marketplace (same baseline, exact Volume -> Sign Out width) */}
+        <div className="mt-0 flex items-start justify-between gap-2.5 flex-wrap">
           <div className="flex items-start justify-start gap-2.5 flex-wrap">
             <PlayerAttributesHUD attributes={attributes} />
-            {clockReady && !isOutOfOffice && !isWeekendNow && (
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              {clockReady && !isOutOfOffice && !isWeekendNow && (
+                <button
+                  type="button"
+                  onClick={todayAttendance ? undefined : handleCheckIn}
+                  disabled={Boolean(todayAttendance)}
+                  className={`pointer-events-auto inline-flex items-center gap-1.5 h-9 px-3 rounded-2xl backdrop-blur-xl border text-[11px] font-display font-bold shadow-elevation-2 transition-all whitespace-nowrap ${todayAttendance?.status === 'Missed'
+                      ? 'bg-rose-500/20 border-rose-400/45 text-rose-200 cursor-default'
+                      : todayAttendance
+                        ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200 cursor-default'
+                        : 'bg-brand-red hover:bg-brand-red/90 border-white/20 text-white active:scale-[0.97] cursor-pointer'
+                    }`}
+                  title={
+                    todayAttendance?.status === 'Missed'
+                      ? `Missed check-in for ${todayAttendance.dayName}`
+                      : todayAttendance
+                        ? `Checked in (${todayAttendance.status} · ${todayAttendance.checkedInAt})`
+                        : 'Check in for today’s weekday attendance'
+                  }
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {todayAttendance?.status === 'Missed'
+                      ? 'Missed'
+                      : todayAttendance
+                        ? 'Checked In'
+                        : 'Check In'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={todayAttendance ? undefined : handleCheckIn}
-                disabled={Boolean(todayAttendance)}
-                className={`pointer-events-auto inline-flex items-center gap-1.5 px-3 py-2 rounded-2xl backdrop-blur-xl border text-[11px] font-display font-bold shadow-elevation-2 transition-all whitespace-nowrap ${
-                  todayAttendance
-                    ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-200 cursor-default'
-                    : 'bg-brand-red hover:bg-brand-red/90 border-white/20 text-white active:scale-[0.97] cursor-pointer'
-                }`}
-                title={
-                  todayAttendance
-                    ? `Checked in (${todayAttendance.status} · ${todayAttendance.checkedInAt})`
-                    : 'Check in for today’s weekday attendance'
-                }
+                onClick={toggleOfficeAudio}
+                aria-label={audioMuted ? 'Unmute Game Sound' : 'Mute Game Sound'}
+                title={audioMuted ? 'Enable Game Sound' : 'Mute Game Sound'}
+                className="pointer-events-auto inline-flex sm:hidden items-center justify-center w-9 h-9 rounded-full bg-[#11151E]/88 hover:bg-[#1E2433] backdrop-blur-xl border border-white/15 text-white transition-colors shadow-elevation-2 cursor-pointer shrink-0"
               >
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{todayAttendance ? 'Checked In' : 'Check In'}</span>
+                {audioMuted ? (
+                  <VolumeX className="w-4 h-4 text-white/55" />
+                ) : (
+                  <Volume2 className="w-4 h-4 text-amber-400" />
+                )}
               </button>
-            )}
+            </div>
           </div>
 
           <button
@@ -5114,13 +6155,25 @@ export function X3MOfficeScene({
               dismissOtherPopups('lifestyle');
               setLifestyleOpen(true);
             }}
-            className="pointer-events-auto inline-flex items-center gap-2 px-3.5 py-2 rounded-2xl bg-[#11151E]/88 hover:bg-[#1E2433] backdrop-blur-xl border border-white/15 hover:border-amber-400/45 text-white text-xs font-display font-bold shadow-elevation-3 transition-all cursor-pointer active:scale-[0.98] shrink-0"
-            title="Lifestyle & Upgrades (Gadgets, Fashion & Vehicles)"
+            style={rightControlsWidth ? { width: `${rightControlsWidth}px` } : undefined}
+            className="pointer-events-auto group flex items-center justify-between gap-2.5 px-3.5 py-2 rounded-2xl bg-gradient-to-r from-[#181C2A]/95 via-[#261B23]/95 to-[#181C2A]/95 hover:from-[#202638] hover:via-[#32202B] hover:to-[#202638] backdrop-blur-xl border border-amber-400/45 hover:border-amber-300/80 text-white shadow-[0_8px_24px_-6px_rgba(245,158,11,0.38)] hover:shadow-[0_10px_28px_-4px_rgba(245,158,11,0.52)] transition-all duration-200 cursor-pointer active:scale-[0.98] shrink-0 max-w-full"
+            title="Lifestyle and Marketplace (Gadgets, Fashion & Vehicles)"
           >
-            <ShoppingBag className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span>Lifestyle</span>
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="w-7 h-7 rounded-xl bg-amber-400/18 border border-amber-300/40 flex items-center justify-center group-hover:scale-110 transition-transform shrink-0">
+                <ShoppingBag className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              </span>
+              <div className="text-left min-w-0">
+                <div className="text-[11px] sm:text-xs font-display font-extrabold tracking-wide text-white leading-tight truncate">
+                  Lifestyle and Marketplace
+                </div>
+                <div className="text-[10px] font-body text-white/60 leading-tight truncate">
+                  Upgrade your lifestyle
+                </div>
+              </div>
+            </div>
             {ownedLifestyleIds.length > 0 && (
-              <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-display font-bold leading-none">
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400/45 text-emerald-200 text-[10px] font-display font-bold leading-none shrink-0">
                 {ownedLifestyleIds.length}
               </span>
             )}
@@ -5200,8 +6253,8 @@ export function X3MOfficeScene({
             </div>
             <div className="flex items-center gap-1.5">
               <Badge variant="success" size="sm">{employmentStatus || 'ACTIVE'}</Badge>
-              {typeof performanceScore === 'number' && (
-                <Badge variant="default" size="sm">Score: {Math.round(performanceScore)}%</Badge>
+              {typeof livePerformanceScore === 'number' && (
+                <Badge variant="default" size="sm">Score: {Math.round(livePerformanceScore)}%</Badge>
               )}
             </div>
           </div>
@@ -5225,8 +6278,11 @@ export function X3MOfficeScene({
               </div>
             </div>
             {todayAttendance ? (
-              <Badge variant="success" size="sm">
-                Checked In
+              <Badge
+                variant={todayAttendance.status === 'Missed' ? 'error' : 'success'}
+                size="sm"
+              >
+                {todayAttendance.status === 'Missed' ? 'Missed' : 'Checked In'}
               </Badge>
             ) : isWeekendNow ? (
               <Badge variant="default" size="sm">
@@ -5257,7 +6313,7 @@ export function X3MOfficeScene({
                 <div className="w-full flex items-center justify-between gap-1">
                   <Briefcase className="w-3.5 h-3.5 text-brand-red shrink-0" />
                   <Badge variant="warning" size="sm">
-                    {pendingBriefs.filter((b) => b.status === 'pending').length} Pending
+                    {pendingBriefsCount} Pending
                   </Badge>
                 </div>
                 <span className="text-[11px] font-display font-bold text-foreground leading-tight">
@@ -5280,7 +6336,7 @@ export function X3MOfficeScene({
                   </Badge>
                 </div>
                 <span className="text-[11px] font-display font-bold text-foreground leading-tight">
-                  Leave (45d)
+                  Leave (60d)
                 </span>
               </button>
             </div>
@@ -5376,9 +6432,11 @@ export function X3MOfficeScene({
                             variant={
                               rec.status === 'On Time'
                                 ? 'success'
-                                : rec.status === 'Late'
-                                  ? 'warning'
-                                  : 'info'
+                                : rec.status === 'Missed'
+                                  ? 'error'
+                                  : rec.status === 'Late'
+                                    ? 'warning'
+                                    : 'info'
                             }
                             size="sm"
                           >
@@ -5387,6 +6445,64 @@ export function X3MOfficeScene({
                         </div>
                       </div>
                     ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Collapsible Queries & Commendations Dropdown */}
+          <div className="rounded-xl bg-surface-container-low border border-outline-variant/50 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setHrRecordsOpen((o) => !o)}
+              aria-expanded={hrRecordsOpen}
+              className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-surface-container transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-display font-bold uppercase tracking-wider text-surface-foreground/75">
+                  Queries &amp; Commendations
+                </span>
+                <Badge variant="default" size="sm">
+                  {hrRecords.length}
+                </Badge>
+              </div>
+              {hrRecordsOpen ? (
+                <ChevronUp className="w-4 h-4 text-surface-foreground/65 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-surface-foreground/65 shrink-0" />
+              )}
+            </button>
+
+            {hrRecordsOpen && (
+              <div className="px-3 pb-3 pt-1.5 border-t border-outline-variant/40">
+                {hrRecords.length === 0 ? (
+                  <p className="text-xs text-surface-foreground/60 font-body">
+                    Clean slate! Score 90%+ on briefs to earn HR Commendations. Repeated missed check-ins trigger formal HR Queries.
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+                    {hrRecords.map((rec) => {
+                      const isComm = rec.actionType === 'COMMENDATION';
+                      return (
+                        <div
+                          key={rec.id}
+                          className="p-2 rounded-lg bg-surface-container border border-outline-variant/40 space-y-1 text-[11px] font-body"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <Badge variant={isComm ? 'success' : 'error'} size="sm">
+                              {isComm ? 'Commendation' : rec.actionType.replace(/_/g, ' ')}
+                            </Badge>
+                            <span className="text-[10px] text-surface-foreground/55">
+                              {rec.status}
+                            </span>
+                          </div>
+                          <p className="text-surface-foreground/85 leading-snug whitespace-pre-line">
+                            {rec.reason}
+                          </p>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -5475,8 +6591,8 @@ export function X3MOfficeScene({
           <div
             role="status"
             className={`pointer-events-none fixed ${weekendStatus === 'working' || isOutOfOffice
-                ? 'top-[8.6rem] sm:top-[7.8rem]'
-                : 'top-[5.8rem] md:top-[4.75rem]'
+              ? 'top-[8.6rem] sm:top-[7.8rem]'
+              : 'top-[5.8rem] md:top-[4.75rem]'
               } left-1/2 -translate-x-1/2 z-30 max-w-[92vw] px-4 py-2 rounded-full bg-[#0B0F19]/92 backdrop-blur-xl border border-amber-400/35 text-[11px] sm:text-xs font-display font-semibold text-white text-center shadow-elevation-4 animate-in fade-in slide-in-from-top-2 duration-200`}
           >
             {moveTipText}
@@ -5782,8 +6898,41 @@ export function X3MOfficeScene({
         </div>
       )}
 
+      {/* Left-Hand-Side Cheeky On-Leave Card ("Currently on leave" + "Come into the office") */}
+      {isLeaveOutOfOffice &&
+        activeLeave &&
+        !briefsModalOpen &&
+        !careerDrawerOpen &&
+        !promotionModalOpen &&
+        !lifestyleOpen &&
+        !collectionOpen &&
+        !leaveModalOpen && (
+          <div className="fixed left-4 sm:left-6 bottom-24 sm:bottom-28 z-30 w-[250px] sm:w-[270px] p-4 rounded-2xl bg-[#11151E]/94 backdrop-blur-xl border border-emerald-400/40 shadow-elevation-3 text-white">
+            <p className="text-[10px] font-display font-bold uppercase tracking-[0.14em] text-emerald-300/95">
+              {activeLeave.leaveType} · Day {currentGameDay - activeLeave.startDay + 1} of {activeLeave.days}
+            </p>
+            <h3 className="mt-1 text-base font-display font-extrabold tracking-tight text-white">
+              Currently on leave
+            </h3>
+            <p className="mt-1 text-[11px] leading-relaxed text-white/75">
+              {activeLeaveCheekyNote}
+            </p>
+            <p className="mt-1.5 text-[10px] font-body text-emerald-300/80">
+              Returns {formatGameDayWithWeekday(activeLeave.endDay + 1)}
+            </p>
+            <button
+              type="button"
+              onClick={handleComeToOfficeOnLeave}
+              className="mt-3 w-full py-2 px-3 rounded-xl bg-brand-red hover:bg-brand-red/90 active:scale-[0.98] text-white text-xs font-display font-bold tracking-wide transition-all cursor-pointer shadow-sm"
+            >
+              Come into the office
+            </button>
+          </div>
+        )}
+
       {/* Left-Hand-Side Chill Weekend Card ("It's the weekend" / "Go to the office") */}
-      {weekendChillAvailable &&
+      {!isLeaveOutOfOffice &&
+        weekendChillAvailable &&
         weekendStatus !== 'voluntary_weekend' &&
         weekendStatus !== 'working' &&
         weekendStatus !== 'pending' &&
@@ -5791,6 +6940,7 @@ export function X3MOfficeScene({
         !careerDrawerOpen &&
         !promotionModalOpen &&
         !lifestyleOpen &&
+        !collectionOpen &&
         !leaveModalOpen && (
           <div className="fixed left-4 sm:left-6 bottom-24 sm:bottom-28 z-30 w-[235px] sm:w-[250px] p-4 rounded-2xl bg-[#11151E]/92 backdrop-blur-xl border border-white/15 shadow-elevation-3 text-white">
             <p className="text-[10px] font-display font-bold uppercase tracking-[0.14em] text-amber-300/90">
@@ -5813,10 +6963,24 @@ export function X3MOfficeScene({
         )}
 
       {isOutOfOffice && (
-        <div className="md:hidden fixed top-[5.6rem] left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#11151E]/92 backdrop-blur-xl border border-indigo-400/45 shadow-elevation-3 text-white">
-          <span className="w-2 h-2 rounded-full bg-indigo-400 shrink-0" />
-          <span className="text-[11px] font-display font-bold tracking-wide text-indigo-200 whitespace-nowrap">
-            Out of office - Closed for the day
+        <div
+          className={`md:hidden fixed top-[5.6rem] left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#11151E]/92 backdrop-blur-xl shadow-elevation-3 text-white border ${
+            isLeaveOutOfOffice ? 'border-emerald-400/45' : 'border-indigo-400/45'
+          }`}
+        >
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              isLeaveOutOfOffice ? 'bg-emerald-400' : 'bg-indigo-400'
+            }`}
+          />
+          <span
+            className={`text-[11px] font-display font-bold tracking-wide whitespace-nowrap ${
+              isLeaveOutOfOffice ? 'text-emerald-200' : 'text-indigo-200'
+            }`}
+          >
+            {isLeaveOutOfOffice
+              ? `Currently on leave · Back Day ${(activeLeave?.endDay ?? currentGameDay) + 1}`
+              : 'Out of office - Closed for the day'}
           </span>
           <button
             type="button"
@@ -5831,31 +6995,50 @@ export function X3MOfficeScene({
         </div>
       )}
 
-      {/* Pending Client Briefs Modal (Accessible In-Office or Out-of-Office on Weekends) */}
-      {briefsModalOpen && (
-        <PendingBriefsModal
-          briefs={pendingBriefs}
-          careerTrack={trackName || jobTitle || 'X3M Creative'}
-          onClose={() => setBriefsModalOpen(false)}
-          onSubmitBrief={handleSubmitPendingBrief}
-        />
-      )}
+      {/* Client Briefs Modal — Live Database Assessment Engine for Signed-In Employees */}
+      {briefsModalOpen &&
+        (hasEmployeeRecord ? (
+          <LiveBriefsModal
+            leadName={resolvedPlayerLead.name}
+            leadRole={resolvedPlayerLead.role}
+            onOverviewLoaded={handleLiveBriefOverviewLoaded}
+            onAttemptGraded={handleBriefAttemptGraded}
+            onClose={() => setBriefsModalOpen(false)}
+          />
+        ) : (
+          <PendingBriefsModal
+            briefs={pendingBriefs}
+            careerTrack={trackName || jobTitle || 'X3M Creative'}
+            onClose={() => setBriefsModalOpen(false)}
+            onSubmitBrief={handleSubmitPendingBrief}
+          />
+        ))}
 
       {/* Sensual Animated Money Reward Burst Overlay */}
       <RewardBurstOverlay burst={rewardBurst} />
 
-      {/* Bottom-Right Wellness Quick Dock (Play Snooker, Take a Break, Take a Walk) */}
-      <WellnessQuickDock
-        disabled={
-          isOutOfOffice ||
-          weekendStatus === 'pending' ||
-          typeof walkLoadingProgress === 'number'
-        }
-        onSelect={(action) => {
-          dismissOtherPopups('preserve_speech');
-          setWellnessModalAction(action);
-        }}
-      />
+      {/* Bottom-Left Wellness Quick Dock (Play Snooker, Drink Water, Take a Walk) — hidden whenever any popup modal is active to avoid overlap */}
+      {!isOutOfOffice &&
+        weekendStatus !== 'pending' &&
+        !activeEvent &&
+        !wellnessModalAction &&
+        !briefsModalOpen &&
+        !careerDrawerOpen &&
+        !promotionModalOpen &&
+        !lifestyleOpen &&
+        !collectionOpen &&
+        !leaveModalOpen &&
+        !leavePromptOpen &&
+        !walkCompleteModalOpen &&
+        !colleagueSpeech && (
+          <WellnessQuickDock
+            disabled={typeof walkLoadingProgress === 'number'}
+            onSelect={(action) => {
+              dismissOtherPopups('preserve_speech');
+              setWellnessModalAction(action);
+            }}
+          />
+        )}
 
       {/* Wellness Action Confirmation Modal */}
       {wellnessModalAction && (
@@ -5909,15 +7092,44 @@ export function X3MOfficeScene({
         />
       )}
 
-      {/* Lifestyle & Upgrades Store Modal */}
+      {/* Lifestyle and Marketplace Modal */}
       {lifestyleOpen && (
         <LifestyleModal
           playerLevel={playerGradeLevelNumber}
           gradeLabel={liveGradeLevel || 'Ignite'}
           walletBalance={liveWalletBalance ?? 0}
           ownedIds={ownedLifestyleIds}
+          equipped={equippedLifestyle}
           onPurchase={handlePurchaseLifestyleItem}
+          onOpenCollection={handleOpenCollection}
           onClose={() => setLifestyleOpen(false)}
+        />
+      )}
+
+      {/* My Collection & Live Equip Modal */}
+      {collectionOpen && (
+        <MyCollectionModal
+          ownedIds={ownedLifestyleIds}
+          equipped={equippedLifestyle}
+          highlightedItemId={collectionFocusId}
+          onToggleEquip={handleToggleEquipLifestyle}
+          onBackToMarketplace={() => {
+            dismissOtherPopups('lifestyle');
+            setLifestyleOpen(true);
+          }}
+          onClose={() => setCollectionOpen(false)}
+        />
+      )}
+
+      {/* Wallet & Append-Only NGN Transaction Ledger Modal */}
+      {walletLedgerOpen && (
+        <WalletLedgerModal
+          balance={liveWalletBalance ?? 0}
+          assetValue={walletAssetValue}
+          netWorth={walletNetWorth || (liveWalletBalance ?? 0)}
+          transactions={walletTransactions}
+          loading={walletLedgerLoading}
+          onClose={() => setWalletLedgerOpen(false)}
         />
       )}
     </div>

@@ -154,58 +154,82 @@ class AgencySoundEngine {
     pingOsc.stop(pingStart + 0.42);
   }
 
-  /** Complementary descending wallet-deduction chime (muted low drop + pitch slide) */
+  /**
+   * Lively, punchy wallet-deduction / cash-spend sound:
+   * Crisp register snap + brisk descending coin-drop run through a resonant filter + subtle bass thump.
+   */
   public playPenalty(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
 
-    // 1. Descending three-step soft minor drop (Eb4 -> Bb3 -> F3)
-    const notes = [311.13, 233.08, 174.61];
-    notes.forEach((freq, i) => {
-      const start = now + i * 0.095;
+    // 1. Crisp tactile cash-register / card-tap transient
+    const clickOsc = ctx.createOscillator();
+    const clickGain = ctx.createGain();
+    clickOsc.type = 'square';
+    clickOsc.frequency.setValueAtTime(1480, now);
+    clickOsc.frequency.exponentialRampToValueAtTime(420, now + 0.038);
+    clickGain.gain.setValueAtTime(0.0001, now);
+    clickGain.gain.linearRampToValueAtTime(0.055, now + 0.004);
+    clickGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.045);
+    clickOsc.connect(clickGain);
+    clickGain.connect(ctx.destination);
+    clickOsc.start(now);
+    clickOsc.stop(now + 0.05);
+
+    // 2. Brisk descending staccato game run (A5 -> F5 -> D5 -> A4) with bright lowpass sweep
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(2800, now);
+    filter.frequency.exponentialRampToValueAtTime(900, now + 0.42);
+    filter.Q.setValueAtTime(2.8, now);
+    filter.connect(ctx.destination);
+
+    const runNotes = [880.0, 698.46, 587.33, 440.0];
+    runNotes.forEach((freq, i) => {
+      const start = now + i * 0.062;
       const osc = ctx.createOscillator();
-      const overtone = ctx.createOscillator();
-      const overtoneGain = ctx.createGain();
+      const body = ctx.createOscillator();
       const gain = ctx.createGain();
 
-      osc.type = 'triangle';
+      osc.type = 'sawtooth';
       osc.frequency.setValueAtTime(freq, start);
-      osc.frequency.exponentialRampToValueAtTime(freq * 0.92, start + 0.24);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.96, start + 0.14);
 
-      overtone.type = 'sine';
-      overtone.frequency.setValueAtTime(freq * 1.5, start);
-      overtoneGain.gain.setValueAtTime(0.12, start);
+      body.type = 'triangle';
+      body.frequency.setValueAtTime(freq * 0.5, start);
 
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.linearRampToValueAtTime(0.085 - i * 0.012, start + 0.014);
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.28);
+      gain.gain.linearRampToValueAtTime(i === runNotes.length - 1 ? 0.09 : 0.072, start + 0.008);
+      gain.gain.exponentialRampToValueAtTime(
+        0.0001,
+        start + (i === runNotes.length - 1 ? 0.34 : 0.14)
+      );
 
       osc.connect(gain);
-      overtone.connect(overtoneGain);
-      overtoneGain.connect(gain);
-      gain.connect(ctx.destination);
+      body.connect(gain);
+      gain.connect(filter);
 
       osc.start(start);
-      overtone.start(start);
-      osc.stop(start + 0.32);
-      overtone.stop(start + 0.32);
+      body.start(start);
+      osc.stop(start + (i === runNotes.length - 1 ? 0.36 : 0.16));
+      body.stop(start + (i === runNotes.length - 1 ? 0.36 : 0.16));
     });
 
-    // 2. Subtle downward register-loss sweep at the tail
-    const sweepStart = now + 0.18;
-    const sweep = ctx.createOscillator();
-    const sweepGain = ctx.createGain();
-    sweep.type = 'sine';
-    sweep.frequency.setValueAtTime(220, sweepStart);
-    sweep.frequency.exponentialRampToValueAtTime(110, sweepStart + 0.32);
-    sweepGain.gain.setValueAtTime(0.0001, sweepStart);
-    sweepGain.gain.linearRampToValueAtTime(0.045, sweepStart + 0.02);
-    sweepGain.gain.exponentialRampToValueAtTime(0.0001, sweepStart + 0.36);
-    sweep.connect(sweepGain);
-    sweepGain.connect(ctx.destination);
-    sweep.start(sweepStart);
-    sweep.stop(sweepStart + 0.4);
+    // 3. Punchy sub-bass drop accent on the landing beat
+    const thumpStart = now + 0.18;
+    const thump = ctx.createOscillator();
+    const thumpGain = ctx.createGain();
+    thump.type = 'sine';
+    thump.frequency.setValueAtTime(145, thumpStart);
+    thump.frequency.exponentialRampToValueAtTime(52, thumpStart + 0.22);
+    thumpGain.gain.setValueAtTime(0.0001, thumpStart);
+    thumpGain.gain.linearRampToValueAtTime(0.14, thumpStart + 0.012);
+    thumpGain.gain.exponentialRampToValueAtTime(0.0001, thumpStart + 0.26);
+    thump.connect(thumpGain);
+    thumpGain.connect(ctx.destination);
+    thump.start(thumpStart);
+    thump.stop(thumpStart + 0.28);
   }
 
   /** Warm energizing refresh chord when player regains +15 Energy */

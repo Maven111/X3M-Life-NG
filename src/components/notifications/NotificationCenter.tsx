@@ -37,6 +37,10 @@ export function NotificationCenter({
   );
   const [activeLetter, setActiveLetter] = useState<NotificationItemDTO | null>(null);
   const [actedIds, setActedIds] = useState<Record<string, boolean>>({});
+  const [queryResponseText, setQueryResponseText] = useState('');
+  const [querySubmitting, setQuerySubmitting] = useState(false);
+  const [queryRespondedIds, setQueryRespondedIds] = useState<Record<string, boolean>>({});
+  const [queryError, setQueryError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const dropdownRef = useRef<HTMLDivElement>(null);
   const lastIncomingIdRef = useRef<string | null>(null);
@@ -417,8 +421,12 @@ export function NotificationCenter({
                     <strong className="font-semibold text-[#111827]">
                       {queryPayload.missedCount} consecutive{' '}
                       {queryPayload.category === 'TGIT'
-                        ? 'TGIT (Thank God It\'s Thursday)'
-                        : 'BU Morning Alignment'}
+                        ? "TGIT (Thank God It's Thursday)"
+                        : queryPayload.category === 'ATTENDANCE'
+                          ? 'Weekday Attendance Check-In'
+                          : queryPayload.category === 'BRIEF_DEADLINE'
+                            ? 'Client Brief Deadline'
+                            : 'BU Morning Alignment'}
                     </strong>{' '}
                     sessions, incurring a cumulative deduction of{' '}
                     <strong className="font-semibold text-[#E11D48]">
@@ -433,6 +441,71 @@ export function NotificationCenter({
                     great creative work. Please ensure full attendance at upcoming sessions to avoid
                     further disciplinary action.
                   </p>
+
+                  {queryPayload.hrRecordId && (
+                    <div className="pt-3 border-t border-[#E5E7EB] space-y-2">
+                      {queryRespondedIds[queryPayload.hrRecordId] ? (
+                        <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-700">
+                          Your formal response has been logged with HR.
+                        </div>
+                      ) : (
+                        <>
+                          <label className="block text-xs font-display font-bold text-[#111827]">
+                            Submit Formal Response to HR
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={queryResponseText}
+                            onChange={(e) => setQueryResponseText(e.target.value)}
+                            placeholder="Briefly explain the reason and steps to prevent a repeat..."
+                            className="w-full rounded-xl border border-[#D1D5DB] bg-white px-3 py-2 text-xs text-[#111827] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#E11D48]"
+                          />
+                          {queryError && (
+                            <p className="text-[11px] font-medium text-[#E11D48]">{queryError}</p>
+                          )}
+                          <button
+                            type="button"
+                            disabled={querySubmitting}
+                            onClick={async () => {
+                              const hrId = queryPayload.hrRecordId;
+                              if (!hrId) return;
+                              if (queryResponseText.trim().length < 5) {
+                                setQueryError('Please write at least 5 characters.');
+                                return;
+                              }
+                              setQueryError(null);
+                              setQuerySubmitting(true);
+                              try {
+                                const res = await fetch('/api/hr/records', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({
+                                    action: 'respond',
+                                    recordId: hrId,
+                                    response: queryResponseText.trim()
+                                  })
+                                });
+                                const data = await res.json().catch(() => ({}));
+                                if (!res.ok) {
+                                  setQueryError(data?.error || 'Could not submit response.');
+                                  return;
+                                }
+                                setQueryRespondedIds((prev) => ({ ...prev, [hrId]: true }));
+                                setQueryResponseText('');
+                              } catch {
+                                setQueryError('Network error. Please try again.');
+                              } finally {
+                                setQuerySubmitting(false);
+                              }
+                            }}
+                            className="px-3.5 py-1.5 rounded-lg bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-60 text-white text-xs font-display font-bold cursor-pointer"
+                          >
+                            {querySubmitting ? 'Submitting...' : 'Submit Response'}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
 
                   <div className="pt-4 border-t border-[#E5E7EB]">
                     <div className="text-xs font-display font-extrabold tracking-wider text-[#E11D48] uppercase">
