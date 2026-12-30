@@ -36,9 +36,11 @@ export function computeResaleValueSnapshot(item: {
 export class EconomyService {
   /**
    * Ensure a player has a 1:1 Wallet record (safe lazy-provisioning for existing players).
+   * Accepts an optional transaction client so callers can compose this atomically.
    */
-  public static async ensureWallet(playerId: string) {
-    return await prisma.wallet.upsert({
+  public static async ensureWallet(playerId: string, txClient?: Prisma.TransactionClient) {
+    const db = txClient ?? prisma;
+    return await db.wallet.upsert({
       where: { playerId },
       update: {},
       create: {

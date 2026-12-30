@@ -402,7 +402,7 @@ async function main() {
       title: 'Lagos Pitch Room Readiness',
       introduction:
         'A prospective fintech client is visiting the X3M Ideas Lagos office at 10:00 AM. Every Ignite associate needs to know how our business units collaborate before stepping into a pitch.',
-      instructions: 'Answer all 3 agency-readiness questions accurately before the clock runs out.',
+      instructions: 'Answer all 4 agency-readiness questions accurately before the clock runs out.',
       format: BriefFormat.MULTIPLE_CHOICE,
       evaluationMethod: EvaluationMethod.OBJECTIVE_DETERMINISTIC,
       difficulty: 1,
@@ -420,7 +420,7 @@ async function main() {
           ],
           correctOptionKey: 'A',
           explanation: 'Brand Management owns client communication and protects team capacity before creatives commit.',
-          points: 34
+          points: 25
         },
         {
           orderIndex: 2,
@@ -432,7 +432,7 @@ async function main() {
           ],
           correctOptionKey: 'B',
           explanation: 'Great creative work starts from one sharp consumer insight and a single-minded proposition.',
-          points: 33
+          points: 25
         },
         {
           orderIndex: 3,
@@ -444,7 +444,18 @@ async function main() {
           ],
           correctOptionKey: 'B',
           explanation: 'Catching issues early protects the agency reputation and builds trust across your Business Unit.',
-          points: 33
+          points: 25
+        },
+        {
+          orderIndex: 4,
+          prompt: 'True or False: Brand Management owns client communication and protects team capacity when a client requests an unexpected scope change.',
+          options: [
+            { key: 'True', label: 'True' },
+            { key: 'False', label: 'False' }
+          ],
+          correctOptionKey: 'True',
+          explanation: 'Brand Management coordinates client expectations and commercial impact before creatives commit.',
+          points: 25
         }
       ]
     },
@@ -456,7 +467,7 @@ async function main() {
       title: 'Friday Deadline Crunch',
       introduction:
         'It is 2:00 PM on Thursday in your Business Unit, and two deliverables are due before TGIT kicks off.',
-      instructions: 'Choose the smartest agency decision for each workplace scenario.',
+      instructions: 'Answer all 4 questions: choose the smartest agency decision and judge each workplace statement.',
       format: BriefFormat.SCENARIO_DECISION,
       evaluationMethod: EvaluationMethod.OBJECTIVE_DETERMINISTIC,
       difficulty: 1,
@@ -474,7 +485,7 @@ async function main() {
           ],
           correctOptionKey: 'A',
           explanation: 'Parallel collaboration keeps the whole Business Unit moving on tight agency timelines.',
-          points: 50
+          points: 25
         },
         {
           orderIndex: 2,
@@ -486,7 +497,29 @@ async function main() {
           ],
           correctOptionKey: 'A',
           explanation: 'Cannes-winning work comes from fast, ego-free iteration on sharp critique.',
-          points: 50
+          points: 25
+        },
+        {
+          orderIndex: 3,
+          prompt: 'True or False: Sharing draft work early can help teammates in other business units keep moving on a tight deadline.',
+          options: [
+            { key: 'True', label: 'True' },
+            { key: 'False', label: 'False' }
+          ],
+          correctOptionKey: 'True',
+          explanation: 'Parallel collaboration keeps the whole Business Unit moving on tight agency timelines.',
+          points: 25
+        },
+        {
+          orderIndex: 4,
+          prompt: 'True or False: The best response to tough creative feedback is to resubmit the same draft unchanged.',
+          options: [
+            { key: 'True', label: 'True' },
+            { key: 'False', label: 'False' }
+          ],
+          correctOptionKey: 'False',
+          explanation: 'Cannes-winning work comes from fast, ego-free iteration on sharp critique.',
+          points: 25
         }
       ]
     },

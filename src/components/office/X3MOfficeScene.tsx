@@ -2905,32 +2905,22 @@ export function X3MOfficeScene({
     persistWorkdayLedgers(pruneWorkdayLedgers(nextLedgers));
 
     if (totalDepletion > 0 && latestActive) {
-      const { ledger, breakdown } = latestActive;
+      const { breakdown } = latestActive;
       const parts = [`base ${breakdown.baseDrain}`];
       if (breakdown.workDrain > 0) parts.push(`work ${breakdown.workDrain}`);
       if (breakdown.interactionDrain > 0) parts.push(`interactions ${breakdown.interactionDrain}`);
       if (breakdown.restRecovery > 0) parts.push(`breaks -${breakdown.restRecovery}`);
-      const settledWorkdayCount = dueLedgers.filter((due) =>
-        isWeekdayGameDay(due.gameDay, due.dayName)
-      ).length;
-      const dayCountNote =
-        settledWorkdayCount > 1 ? `${settledWorkdayCount} workdays settled. ` : '';
       showTimedReaction(
         `End of workday: energy -${totalDepletion} (${parts.join(', ')}).`,
         6200
       );
-      pushAgencyNotification({
-        type: 'SYSTEM',
-        title: `End of Workday · Energy -${totalDepletion}`,
-        message: `${dayCountNote}${ledger.dayName} at X3M Ideas left you drained: ${parts.join(', ')}. Total energy lost: ${totalDepletion}. Rest up before tomorrow.`
-      });
     } else if (latestActive) {
       showTimedReaction(
         'End of workday: your water, meals and breaks kept your energy steady.',
         5600
       );
     }
-  }, [clockSnapshot, persistWorkdayLedgers, pushAgencyNotification, showTimedReaction]);
+  }, [clockSnapshot, persistWorkdayLedgers, showTimedReaction]);
 
   const dismissOtherPopups = useCallback(
     (

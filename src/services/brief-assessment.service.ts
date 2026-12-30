@@ -14,10 +14,13 @@ import {
 } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import {
+  BRIEF_PROMPT_VERSION,
   DEFAULT_GEMINI_MODEL,
   evaluateBriefSubmission,
   type SupportingReference
 } from '@/lib/ai/gemini';
+import { RagService, type RetrievedChunkDTO } from '@/services/rag.service';
+import { recordRagRetrieval } from '@/services/ai-audit.service';
 import { EconomyService } from './economy.service';
 
 export type { SupportingReference };
@@ -738,19 +741,58 @@ export class BriefAssessmentService {
       if (written.length < 10) {
         throw new Error('Written response must be at least 10 characters.');
       }
+      const careerTrack = assignment.employee.jobRole.careerTrack;
+
+      // Ground the evaluation: retrieve top approved agency reference chunks for the
+      // brief prompt + player's written scenario response BEFORE calling the AI evaluator.
+      let retrievedChunks: RetrievedChunkDTO[] = [];
+      try {
+        const grounding = await RagService.retrieveBriefGrounding({
+          briefPrompt: [version.title, version.introduction, version.instructions]
+            .filter(Boolean)
+            .join('\n'),
+          writtenResponse: written,
+          briefVersionId: version.id,
+          careerTrackId: careerTrack.id,
+          accessScopes: ['assessment_and_learning', 'evaluator_only'],
+          topK: 4,
+          minSimilarity: 0.15
+        });
+        retrievedChunks = grounding.chunks;
+        await recordRagRetrieval({
+          playerId: params.playerId,
+          briefVersionId: version.id,
+          careerTrackId: careerTrack.id,
+          queryText: grounding.queryText,
+          topK: grounding.topK,
+          minSimilarity: grounding.minSimilarity,
+          accessScopes: grounding.accessScopes,
+          latencyMs: grounding.latencyMs,
+          chunks: grounding.chunks,
+          promptVersion: BRIEF_PROMPT_VERSION
+        });
+      } catch (ragError) {
+        console.warn(
+          '[BriefAssessment] RAG grounding retrieval failed; grading without RAG context:',
+          ragError
+        );
+      }
+
       aiResult = await evaluateBriefSubmission({
         playerId: params.playerId,
+        briefVersionId: version.id,
         briefTitle: version.title,
         briefDescription: `${version.introduction}\n\n${version.instructions}`,
-        careerTrack: assignment.employee.jobRole.careerTrack.name,
-        careerTrackId: assignment.employee.jobRole.careerTrack.id,
+        careerTrack: careerTrack.name,
+        careerTrackId: careerTrack.id,
         roleLevel: assignment.employee.jobRole.level,
         gradeLevel: assignment.employee.jobRole.gradeLevel,
         rubric:
           version.rubricSnapshot && typeof version.rubricSnapshot === 'object'
             ? (version.rubricSnapshot as Record<string, unknown>)
             : { strategy: 35, craft: 35, clarity: 30 },
-        submissionContent: written
+        submissionContent: written,
+        retrievedChunks
       });
     }
 
@@ -955,7 +997,7 @@ export class BriefAssessmentService {
       let rewardCredited = 0;
       let newWalletBalance: number | null = null;
       if (finalScore >= minRequiredScore && version.baseReward > 0) {
-        const wallet = await EconomyService.ensureWallet(params.playerId);
+        const wallet = await EconomyService.ensureWallet(params.playerId, tx);
         const txRes = await EconomyService.executeTransaction(
           {
             walletId: wallet.id,
@@ -983,7 +1025,7 @@ export class BriefAssessmentService {
         rewardCredited,
         newWalletBalance
       };
-    });
+    }, { maxWait: 10_000, timeout: 30_000 });
 
     const canRetryAfter =
       result.updatedAssignment.attemptsUsed < result.updatedAssignment.maxAttempts &&

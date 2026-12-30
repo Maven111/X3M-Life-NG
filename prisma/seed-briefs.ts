@@ -6,6 +6,8 @@ import {
   PrismaClient
 } from '@prisma/client';
 import { DIGITAL_STRATEGY_QUESTION_BANK } from './digital-strategy-question-bank';
+import { BRAND_STRATEGY_QUESTION_BANK } from './brand-strategy-question-bank';
+import { COPYWRITING_QUESTION_BANK } from './copywriting-question-bank';
 
 const prisma = new PrismaClient();
 
@@ -39,6 +41,64 @@ const TF_OPTIONS = [
   { key: 'True', label: 'True' },
   { key: 'False', label: 'False' }
 ];
+
+const MAX_QUESTIONS_PER_BRIEF = 10;
+const CORE_EXAM_BLUEPRINT = ['mcq', 'tf', 'scenario', 'mcq', 'mcq', 'tf', 'scenario', 'mcq', 'tf', 'mcq'] as const;
+
+function isTrueFalseQuestion(question: SeedQuestion): boolean {
+  return (
+    question.options.length === 2 &&
+    question.options.some((option) => option.key === 'True') &&
+    question.options.some((option) => option.key === 'False')
+  );
+}
+
+function isScenarioBasedQuestion(question: SeedQuestion): boolean {
+  return (
+    question.options.length > 2 &&
+    question.prompt.length >= 140 &&
+    /^(A|An|As|At|During|If|Imagine|In|On|Suppose|The|Two|Three|Your|You|\d)/.test(question.prompt)
+  );
+}
+
+function pickEvenly<T>(items: T[], count: number, label: string): T[] {
+  if (items.length < count) {
+    throw new Error(`[seed-briefs] ${label} needs at least ${count} questions, found ${items.length}`);
+  }
+
+  return Array.from({ length: count }, (_, index) =>
+    items[Math.round((index * (items.length - 1)) / Math.max(1, count - 1))]
+  );
+}
+
+function selectCoreExamQuestions(bank: SeedQuestion[], label: string): SeedQuestion[] {
+  const trueFalse = bank.filter(isTrueFalseQuestion);
+  const multipleChoice = bank.filter((question) => question.options.length > 2);
+  const scenarioBased = multipleChoice.filter(isScenarioBasedQuestion);
+  const standardMultipleChoice = multipleChoice.filter((question) => !isScenarioBasedQuestion(question));
+
+  const queues = {
+    mcq: pickEvenly(standardMultipleChoice, 5, `${label} standard MCQ`),
+    tf: pickEvenly(trueFalse, 3, `${label} True/False`),
+    scenario: pickEvenly(scenarioBased, 2, `${label} scenario-based MCQ`)
+  };
+
+  return CORE_EXAM_BLUEPRINT.map((kind) => {
+    const question = queues[kind].shift();
+    if (!question) {
+      throw new Error(`[seed-briefs] ${label} could not fill blueprint slot ${kind}`);
+    }
+    return question;
+  });
+}
+
+function validateQuestionCount(spec: SeedBriefSpec): void {
+  if (spec.questions.length > MAX_QUESTIONS_PER_BRIEF) {
+    throw new Error(
+      `[seed-briefs] ${spec.slug} has ${spec.questions.length} questions; maximum allowed is ${MAX_QUESTIONS_PER_BRIEF}`
+    );
+  }
+}
 
 const SEED_BRIEFS: SeedBriefSpec[] = [
   // ===========================================================================
@@ -499,16 +559,16 @@ const SEED_BRIEFS: SeedBriefSpec[] = [
     allLevels: true,
     format: BriefFormat.MULTIPLE_CHOICE,
     evaluationMethod: EvaluationMethod.OBJECTIVE_DETERMINISTIC,
-    title: 'Digital Strategy Core Knowledge Assessment (100 Questions)',
+    title: 'Digital Strategy Core Knowledge Assessment (10 Questions)',
     introduction:
-      'Comprehensive digital strategy knowledge assessment covering planning, paid media, performance marketing, SEO, content, influencer, email, analytics, optimisation and attribution.',
+      'Focused digital strategy knowledge assessment covering planning, paid media, performance marketing, SEO, content, influencer, email, analytics, optimisation and attribution.',
     scenarioPrompt:
-      'Answer all 100 questions across multiple-choice, true/false and fill-in-the-gap formats. Each question is scored deterministically against the approved answer key.',
+      'Answer all 10 questions: 5 multiple-choice, 3 true/false and 2 scenario-based multiple-choice. Each question is scored deterministically against the approved answer key.',
     rubric: { digitalStrategyKnowledge: 100 },
     baseReward: 25000,
     xpReward: 60,
     deadlineGameHours: 168,
-    questions: DIGITAL_STRATEGY_QUESTION_BANK
+    questions: selectCoreExamQuestions(DIGITAL_STRATEGY_QUESTION_BANK, 'digital-core-question-bank')
   },
 
   // ===========================================================================
@@ -874,6 +934,24 @@ const SEED_BRIEFS: SeedBriefSpec[] = [
       }
     ]
   },
+  {
+    slug: 'copy-core-question-bank',
+    trackCode: 'COPYWRITING',
+    level: 1,
+    allLevels: true,
+    format: BriefFormat.MULTIPLE_CHOICE,
+    evaluationMethod: EvaluationMethod.OBJECTIVE_DETERMINISTIC,
+    title: 'Copywriting Core Knowledge Assessment (10 Questions)',
+    introduction:
+      'Focused copywriting knowledge assessment covering copywriting fundamentals, creative briefs and audience understanding, headlines, taglines and body copy, persuasion, brand voice, advertising formats, digital copy and editing.',
+    scenarioPrompt:
+      'Answer all 10 questions: 5 multiple-choice, 3 true/false and 2 scenario-based multiple-choice. Each question is scored deterministically against the approved answer key.',
+    rubric: { copywritingKnowledge: 100 },
+    baseReward: 25000,
+    xpReward: 60,
+    deadlineGameHours: 168,
+    questions: selectCoreExamQuestions(COPYWRITING_QUESTION_BANK, 'copywriting-core-question-bank')
+  },
 
   // ===========================================================================
   // BRAND STRATEGY (Levels 1–5)
@@ -1237,6 +1315,24 @@ const SEED_BRIEFS: SeedBriefSpec[] = [
         explanation: 'Endorsed architecture transfers parent trust while letting sub-brands target distinct segments.'
       }
     ]
+  },
+  {
+    slug: 'bstrat-core-question-bank',
+    trackCode: 'BRAND_STRATEGY',
+    level: 1,
+    allLevels: true,
+    format: BriefFormat.MULTIPLE_CHOICE,
+    evaluationMethod: EvaluationMethod.OBJECTIVE_DETERMINISTIC,
+    title: 'Brand Strategy Core Knowledge Assessment (10 Questions)',
+    introduction:
+      'Focused brand strategy knowledge assessment covering fundamentals, consumer understanding and behaviour, research and insight, positioning and proposition, competitive strategy, brand equity, architecture and strategic thinking.',
+    scenarioPrompt:
+      'Answer all 10 questions: 5 multiple-choice, 3 true/false and 2 scenario-based multiple-choice. Each question is scored deterministically against the approved answer key.',
+    rubric: { brandStrategyKnowledge: 100 },
+    baseReward: 25000,
+    xpReward: 60,
+    deadlineGameHours: 168,
+    questions: selectCoreExamQuestions(BRAND_STRATEGY_QUESTION_BANK, 'brand-strategy-core-question-bank')
   },
 
   // ===========================================================================
@@ -1979,6 +2075,8 @@ async function main() {
   const briefIdBySlug = new Map<string, string>();
   let totalQuestions = 0;
 
+  SEED_BRIEFS.forEach(validateQuestionCount);
+
   for (const spec of SEED_BRIEFS) {
     const track = trackByCode.get(spec.trackCode);
     if (!track) {
@@ -2071,6 +2169,15 @@ async function main() {
       });
       totalQuestions += 1;
     }
+
+    await prisma.briefQuestion.deleteMany({
+      where: {
+        briefVersionId: version.id,
+        orderIndex: {
+          gt: spec.questions.length
+        }
+      }
+    });
   }
 
   // 2. Upsert Layer 2: AssessmentSet + AssessmentSetItems for every JobRole across all 5 tracks (L1–L8)

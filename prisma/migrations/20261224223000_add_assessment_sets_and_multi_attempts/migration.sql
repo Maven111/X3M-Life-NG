@@ -23,8 +23,8 @@ CREATE TABLE IF NOT EXISTS "assessment_set_items" (
     "order_index" INTEGER NOT NULL,
     "is_mandatory" BOOLEAN NOT NULL DEFAULT true,
     "weight" DOUBLE PRECISION NOT NULL DEFAULT 1.0,
-    "max_attempts" INTEGER NOT NULL DEFAULT 2,
-    "min_passing_score" INTEGER,
+    "max_attempts" INTEGER NOT NULL DEFAULT 3,
+    "min_passing_score" INTEGER DEFAULT 75,
     "deadline_game_hours_override" INTEGER,
 
     CONSTRAINT "assessment_set_items_pkey" PRIMARY KEY ("id")
@@ -35,7 +35,7 @@ ALTER TABLE "brief_assignments"
     ADD COLUMN IF NOT EXISTS "assessment_set_item_id" UUID,
     ADD COLUMN IF NOT EXISTS "latest_score" INTEGER,
     ADD COLUMN IF NOT EXISTS "attempts_used" INTEGER NOT NULL DEFAULT 0,
-    ADD COLUMN IF NOT EXISTS "max_attempts" INTEGER NOT NULL DEFAULT 2;
+    ADD COLUMN IF NOT EXISTS "max_attempts" INTEGER NOT NULL DEFAULT 3;
 
 -- AlterTable: brief_questions (Widen correct_option_key to store pipe-separated Fill-in-the-Gap answer variations)
 ALTER TABLE "brief_questions"

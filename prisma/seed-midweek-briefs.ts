@@ -23,6 +23,13 @@ interface MidweekBriefSeed {
   questions: MidweekQuestionSeed[];
 }
 
+const TF_OPTIONS = [
+  { key: 'True', label: 'True' },
+  { key: 'False', label: 'False' }
+];
+
+const MAX_QUESTIONS_PER_BRIEF = 10;
+
 const MIDWEEK_BRIEFS: MidweekBriefSeed[] = [
   {
     slug: 'midweek-x3m-heritage-1',
@@ -30,7 +37,7 @@ const MIDWEEK_BRIEFS: MidweekBriefSeed[] = [
     introduction:
       'A quick mid-week agency culture & heritage sprint on X3M Ideas and its leadership. Score 75%+ to earn ₦20,000 and boost your performance review.',
     instructions:
-      'Answer all 8 questions below accurately. You have up to 2 retries if you score below 75%.',
+      'Answer all 10 questions below accurately. You have up to 2 retries if you score below 75%.',
     questions: [
       {
         prompt: 'In what year was X3M Ideas founded?',
@@ -119,6 +126,18 @@ const MIDWEEK_BRIEFS: MidweekBriefSeed[] = [
         ],
         correctOptionKey: 'A',
         explanation: 'Zero Degrees Productions is the production company within the X3M Group.'
+      },
+      {
+        prompt: 'True or False: X3M Ideas was founded in Lagos, Nigeria.',
+        options: TF_OPTIONS,
+        correctOptionKey: 'True',
+        explanation: 'X3M Ideas was founded in Lagos, Nigeria, in 2012.'
+      },
+      {
+        prompt: 'True or False: Steve Babaeko is the Founder and Group CEO of X3M Ideas.',
+        options: TF_OPTIONS,
+        correctOptionKey: 'True',
+        explanation: 'Steve Babaeko founded X3M Ideas and leads the group as Group CEO.'
       }
     ]
   },
@@ -127,7 +146,7 @@ const MIDWEEK_BRIEFS: MidweekBriefSeed[] = [
     title: 'Mid-Week Pulse: X3M Footprint & Nigerian Ad Industry',
     introduction:
       'Test your knowledge of X3M Ideas milestones, Nigerian advertising bodies, and core marketing terms. Pass at 75%+ to earn ₦20,000.',
-    instructions: 'Answer all 8 questions below. Passing contributes directly to your promotion review.',
+    instructions: 'Answer all 10 questions below. Passing contributes directly to your promotion review.',
     questions: [
       {
         prompt: 'Where is X3M Ideas headquartered?',
@@ -215,7 +234,19 @@ const MIDWEEK_BRIEFS: MidweekBriefSeed[] = [
           { key: 'D', label: 'Unique Service Package' }
         ],
         correctOptionKey: 'A',
-        explanation: 'USP stands for Unique Selling Proposition — the distinct benefit that sets a brand apart.'
+        explanation: 'USP stands for Unique Selling Proposition �?" the distinct benefit that sets a brand apart.'
+      },
+      {
+        prompt: 'True or False: X3M Ideas is headquartered in Lagos, Nigeria.',
+        options: TF_OPTIONS,
+        correctOptionKey: 'True',
+        explanation: 'X3M Ideas is headquartered in Lagos, Nigeria.'
+      },
+      {
+        prompt: 'True or False: LAIF stands for Lagos Advertising and Ideas Festival.',
+        options: TF_OPTIONS,
+        correctOptionKey: 'True',
+        explanation: 'LAIF is the Lagos Advertising and Ideas Festival, organised by AAAN.'
       }
     ]
   },
@@ -224,7 +255,7 @@ const MIDWEEK_BRIEFS: MidweekBriefSeed[] = [
     title: 'Mid-Week Pulse: Briefs, Insights & Positioning',
     introduction:
       'Sharpen your agency fundamentals across target audiences, consumer insights, AIDA, ATL/BTL, and brand consistency. Earn ₦20,000 on pass.',
-    instructions: 'Answer all 9 questions below accurately. Pass mark is 75%.',
+    instructions: 'Answer all 10 questions below accurately. Pass mark is 75%.',
     questions: [
       {
         prompt: 'In marketing, a target audience refers to:',
@@ -324,6 +355,12 @@ const MIDWEEK_BRIEFS: MidweekBriefSeed[] = [
         ],
         correctOptionKey: 'B',
         explanation: 'Consistency builds memory structures by keeping brand cues and voice coherent everywhere.'
+      },
+      {
+        prompt: 'True or False: A target audience is the specific group of consumers a brand intends to reach.',
+        options: TF_OPTIONS,
+        correctOptionKey: 'True',
+        explanation: 'A target audience is the clearly defined group a brand deliberately speaks to.'
       }
     ]
   },
@@ -332,7 +369,7 @@ const MIDWEEK_BRIEFS: MidweekBriefSeed[] = [
     title: 'Mid-Week Pulse: Ideas, Craft & Visual Design',
     introduction:
       'Keep your creative instincts sharp across campaign ideas, emotional insights, tone of voice, and art direction principles. Pass at 75%+ for ₦20,000.',
-    instructions: 'Answer all 8 questions below accurately.',
+    instructions: 'Answer all 10 questions below accurately.',
     questions: [
       {
         prompt: "Which of the following best describes an advertising agency's role in building a brand?",
@@ -421,6 +458,18 @@ const MIDWEEK_BRIEFS: MidweekBriefSeed[] = [
         ],
         correctOptionKey: 'B',
         explanation: 'Contrast creates visual separation so key messages grab attention immediately.'
+      },
+      {
+        prompt: 'True or False: A mood board helps establish the visual direction, tone and aesthetic of an idea.',
+        options: TF_OPTIONS,
+        correctOptionKey: 'True',
+        explanation: 'Mood boards align teams and clients on the visual look, feel and aesthetic early.'
+      },
+      {
+        prompt: 'True or False: Contrast in visual communication helps important elements stand out.',
+        options: TF_OPTIONS,
+        correctOptionKey: 'True',
+        explanation: 'Contrast creates distinction and directs attention to the most important elements.'
       }
     ]
   },
@@ -428,8 +477,8 @@ const MIDWEEK_BRIEFS: MidweekBriefSeed[] = [
     slug: 'midweek-integrated-vocab-5',
     title: 'Mid-Week Pulse: Integrated Marketing & Agency Vocabulary',
     introduction:
-      'A fast-paced mix of MCQs and Fill-in-the-Gap essentials every X3M Ideas professional should have at their fingertips. Earn ₦20,000 on pass.',
-    instructions: 'Complete all 8 questions (including the 5 Fill-in-the-Gap terms). Pass mark is 75%.',
+      'A fast-paced mix of MCQs, True/False and Fill-in-the-Gap essentials every X3M Ideas professional should have at their fingertips. Earn ₦20,000 on pass.',
+    instructions: 'Complete all 10 questions (including the 5 Fill-in-the-Gap terms). Pass mark is 75%.',
     questions: [
       {
         prompt: 'What is the purpose of a call to action (CTA) in an advertisement?',
@@ -493,6 +542,18 @@ const MIDWEEK_BRIEFS: MidweekBriefSeed[] = [
         ],
         correctOptionKey: 'B',
         explanation: 'Breakthrough launches begin with a sharp consumer insight and distinctive proposition.'
+      },
+      {
+        prompt: 'True or False: A clear call to action tells the audience what action to take next.',
+        options: TF_OPTIONS,
+        correctOptionKey: 'True',
+        explanation: 'A strong CTA directs the audience to the next desired step.'
+      },
+      {
+        prompt: 'True or False: An integrated marketing campaign uses multiple channels to communicate one campaign idea.',
+        options: TF_OPTIONS,
+        correctOptionKey: 'True',
+        explanation: 'Integrated campaigns unify multiple channels around one cohesive idea.'
       }
     ]
   },
@@ -501,7 +562,7 @@ const MIDWEEK_BRIEFS: MidweekBriefSeed[] = [
     title: 'Mid-Week Pulse: Client Room Judgment, Media & ROI',
     introduction:
       'Navigate real-world agency scenarios — clarifying briefs, defending bold ideas, media metrics, and post-campaign evaluation. Earn ₦20,000 on pass.',
-    instructions: 'Answer all 9 agency judgment questions below. Pass mark is 75%.',
+    instructions: 'Answer all 10 agency judgment questions below. Pass mark is 75%.',
     questions: [
       {
         prompt: 'You receive a brief with several objectives, but the client has not identified the most important one. What should you do?',
@@ -601,17 +662,29 @@ const MIDWEEK_BRIEFS: MidweekBriefSeed[] = [
         ],
         correctOptionKey: 'B',
         explanation: 'Mentorship and brief discipline ensure craft always serves the communication objective.'
+      },
+      {
+        prompt: 'True or False: When a brief has several objectives, the creative team should assume which one matters most instead of asking the client to clarify.',
+        options: TF_OPTIONS,
+        correctOptionKey: 'False',
+        explanation: 'The team should ask the client to clarify the primary business and communication objective before starting work.'
       }
     ]
   }
 ];
 
 async function main() {
-  console.log('[seed-midweek-briefs] Seeding 6 Mid-Week Generic Briefs (50 questions)...');
+  console.log('[seed-midweek-briefs] Seeding 6 Mid-Week Generic Briefs...');
 
   let totalQuestions = 0;
 
   for (const spec of MIDWEEK_BRIEFS) {
+    if (spec.questions.length > MAX_QUESTIONS_PER_BRIEF) {
+      throw new Error(
+        `[seed-midweek-briefs] ${spec.slug} has ${spec.questions.length} questions; maximum allowed is ${MAX_QUESTIONS_PER_BRIEF}`
+      );
+    }
+
     const brief = await prisma.brief.upsert({
       where: { slug: spec.slug },
       update: {
@@ -692,6 +765,15 @@ async function main() {
       });
       totalQuestions += 1;
     }
+
+    await prisma.briefQuestion.deleteMany({
+      where: {
+        briefVersionId: version.id,
+        orderIndex: {
+          gt: spec.questions.length
+        }
+      }
+    });
   }
 
   // Also ensure all track-specific weekly briefs have a 7 in-game day (168h) deadline

@@ -23,7 +23,7 @@ END $$;
 
 -- Knowledge Sources
 CREATE TABLE IF NOT EXISTS "knowledge_sources" (
-  "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+  "id" UUID NOT NULL,
   "title" VARCHAR(180) NOT NULL,
   "source_type" "KnowledgeSourceType" NOT NULL,
   "career_track_id" UUID,
@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS "knowledge_sources" (
   "status" "KnowledgeSourceStatus" NOT NULL DEFAULT 'APPROVED',
   "content_hash" VARCHAR(64) NOT NULL,
   "created_at" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  "updated_at" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updated_at" TIMESTAMPTZ NOT NULL,
   CONSTRAINT "knowledge_sources_pkey" PRIMARY KEY ("id"),
   CONSTRAINT "knowledge_sources_content_hash_key" UNIQUE ("content_hash"),
   CONSTRAINT "knowledge_sources_career_track_id_fkey"
@@ -43,7 +43,7 @@ CREATE INDEX IF NOT EXISTS "knowledge_sources_status_career_track_id_idx"
 
 -- Knowledge Chunks (768-dim Gemini embedding vector)
 CREATE TABLE IF NOT EXISTS "knowledge_chunks" (
-  "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+  "id" UUID NOT NULL,
   "source_id" UUID NOT NULL,
   "chunk_index" INTEGER NOT NULL,
   "content" TEXT NOT NULL,
@@ -59,12 +59,9 @@ CREATE TABLE IF NOT EXISTS "knowledge_chunks" (
 CREATE INDEX IF NOT EXISTS "knowledge_chunks_source_id_idx"
   ON "knowledge_chunks" ("source_id");
 
-CREATE INDEX IF NOT EXISTS "knowledge_chunks_embedding_hnsw_idx"
-  ON "knowledge_chunks" USING hnsw ("embedding" vector_cosine_ops);
-
 -- Brief Reference Links (M:N between brief_versions and knowledge_sources)
 CREATE TABLE IF NOT EXISTS "brief_reference_links" (
-  "id" UUID NOT NULL DEFAULT gen_random_uuid(),
+  "id" UUID NOT NULL,
   "brief_version_id" UUID NOT NULL,
   "knowledge_source_id" UUID NOT NULL,
   "created_at" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,

@@ -2,7 +2,8 @@
 
 **Career Track:** `COPYWRITING` (Copywriting)  
 **Coverage:** Levels 1, 2, 3, 4, and 5  
-**Topics:** Creative Craft, Headlines, Brand Voice, Cultural Insights, Editing, Platform Adaptation, Campaign Concepts, Creative Direction, Client Feedback, Repositioning, and Creative Leadership.
+**Topics:** Creative Craft, Headlines, Brand Voice, Cultural Insights, Editing, Platform Adaptation, Campaign Concepts, Creative Direction, Client Feedback, Repositioning, and Creative Leadership.  
+**Assessment Addition:** `copy-core-question-bank` — 50-question core knowledge assessment (25 MCQ, 10 True/False, 15 Fill-in-the-Gap) attached as an additional mandatory objective brief across all Copywriting assessment sets (Levels 1–8), alongside the existing level briefs.
 
 ---
 
@@ -203,3 +204,395 @@ Choose **3 familiar Nigerian sayings/proverbs** and reinterpret them as advertis
 # EVALUATION GUIDELINES
 - **Objective Questions (MCQ, Fill-in-the-Gap, True/False):** Marked deterministically by the backend using approved answer keys and accepted variations.
 - **Open-Ended / Creative Tasks & Scenarios:** Evaluated by Gemini against question-specific rubrics (insight quality, originality, brand voice, strategic fit, constraint compliance, and craft).
+
+
+---
+
+# ADDITION — COPYWRITING CORE KNOWLEDGE ASSESSMENT (50 QUESTIONS)
+
+**Document ID:** `ASSESS-CW-001` · **Knowledge Reference:** `KB-CW-001`  
+**Seed brief slug:** `copy-core-question-bank`  
+**Title:** Copywriting Core Knowledge Assessment (50 Questions)  
+**Track:** `COPYWRITING` — attached as an additional mandatory objective brief to all Copywriting assessment sets (Levels 1–8), appended after the existing level briefs.  
+**Format:** Objective-only (`MULTIPLE_CHOICE`, `OBJECTIVE_DETERMINISTIC`) — 25 MCQ · 10 True/False · 15 Fill-in-the-Gap.  
+**Scoring:** 1 mark per question (50 total).
+
+## Section 1: Multiple-Choice Questions (1–25)
+
+### Q1 — Multiple Choice
+**Prompt:** What is the primary purpose of advertising copywriting?
+- **A.** To use complex vocabulary in brand communication.
+- **B.** To communicate messages that influence how an audience thinks, feels or behaves.
+- **C.** To produce lengthy descriptions of products.
+- **D.** To make every advertisement humorous.
+- **Correct Answer:** `B`
+- **Explanation:** Advertising copywriting uses language to influence audience thoughts, feelings or behaviour.
+
+### Q2 — Multiple Choice
+**Prompt:** Which statement best distinguishes copywriting from content writing?
+- **A.** Copywriting is only used in print advertising.
+- **B.** Content writing is always shorter than copywriting.
+- **C.** Copywriting generally focuses on persuasion and influencing action, while content writing often focuses on informing, educating or entertaining.
+- **D.** There is no difference between them.
+- **Correct Answer:** `C`
+- **Explanation:** Copywriting is primarily persuasive and action-oriented, while content writing often informs, educates or entertains.
+
+### Q3 — Multiple Choice
+**Prompt:** A copywriter receives a brief asking them to increase interest in a new banking service. What should they understand first?
+- **A.** The most popular headline styles in banking.
+- **B.** The communication objective, audience and product proposition.
+- **C.** The number of words required for the headline.
+- **D.** The colour palette of the brand.
+- **Correct Answer:** `B`
+- **Explanation:** The objective, audience and proposition define what the copy must achieve and for whom.
+
+### Q4 — Multiple Choice
+**Prompt:** A brief states that a product has low sales. What should a copywriter establish before developing advertising messages?
+- **A.** Whether the brand needs a new tagline.
+- **B.** Whether the problem is caused by awareness, perception, relevance or another factor.
+- **C.** Whether competitors use longer headlines.
+- **D.** Whether the brand should increase its social media captions.
+- **Correct Answer:** `B`
+- **Explanation:** The real cause of low sales should shape the communication task before writing begins.
+
+### Q5 — Multiple Choice
+**Prompt:** Which of the following best describes a consumer insight?
+- **A.** A list of product features.
+- **B.** A general statement about a target audience.
+- **C.** A deeper understanding of the motivation or tension behind consumer behaviour.
+- **D.** A summary of the brand’s history.
+- **Correct Answer:** `C`
+- **Explanation:** An insight reveals a deeper motivation or tension behind consumer behaviour.
+
+### Q6 — Multiple Choice
+**Prompt:** A brand wants to reach young Nigerian professionals. Which approach would help a copywriter create more relevant communication?
+- **A.** Assume all young professionals have identical lifestyles.
+- **B.** Use as much slang as possible.
+- **C.** Understand their specific needs, attitudes, experiences and language.
+- **D.** Write in formal language regardless of the product.
+- **Correct Answer:** `C`
+- **Explanation:** Relevant communication comes from understanding the audience’s specific needs, attitudes, experiences and language.
+
+### Q7 — Multiple Choice
+**Prompt:** A copywriter uses a popular Nigerian slang expression without understanding its meaning or context. What is the most likely problem?
+- **A.** The copy may feel forced or culturally inappropriate.
+- **B.** The copy automatically becomes more relatable.
+- **C.** The brand voice becomes more consistent.
+- **D.** The message becomes more persuasive.
+- **Correct Answer:** `A`
+- **Explanation:** Slang used without understanding its meaning or context can feel forced or culturally off.
+
+### Q8 — Multiple Choice
+**Prompt:** Which of the following is the strongest characteristic of an effective advertising headline?
+- **A.** It contains as many descriptive words as possible.
+- **B.** It is always written as a question.
+- **C.** It communicates a relevant message in an engaging and understandable way.
+- **D.** It must rhyme.
+- **Correct Answer:** `C`
+- **Explanation:** An effective headline is relevant, engaging and easy to understand.
+
+### Q9 — Multiple Choice
+**Prompt:** A headline is funny and memorable but does not communicate anything about the product or brand. What is its biggest weakness?
+- **A.** It is too short.
+- **B.** It lacks strategic and brand relevance.
+- **C.** It uses humour.
+- **D.** It does not contain a call to action.
+- **Correct Answer:** `B`
+- **Explanation:** Entertainment value cannot compensate for a headline that lacks strategic and brand relevance.
+
+### Q10 — Multiple Choice
+**Prompt:** What is the main difference between a brand tagline and a campaign slogan?
+- **A.** A tagline is always longer than a slogan.
+- **B.** A slogan can only be used on television.
+- **C.** A tagline often communicates a broader brand idea, while a slogan is commonly associated with a specific campaign or promotional message.
+- **D.** They must always be used together.
+- **Correct Answer:** `C`
+- **Explanation:** A tagline expresses a broader brand idea; a slogan is commonly tied to a specific campaign or promotion.
+
+### Q11 — Multiple Choice
+**Prompt:** A product has a large battery capacity. Which of the following communicates a consumer benefit rather than a feature?
+- **A.** The phone has a 6,000mAh battery.
+- **B.** The phone uses advanced battery technology.
+- **C.** Spend more time on your phone without constantly searching for a charger.
+- **D.** The phone has a rechargeable battery.
+- **Correct Answer:** `C`
+- **Explanation:** A benefit explains why the battery capacity matters in the consumer’s life.
+
+### Q12 — Multiple Choice
+**Prompt:** What is the primary role of body copy in an advertisement?
+- **A.** To repeat the headline using different words.
+- **B.** To develop and support the central message with relevant information.
+- **C.** To replace the visual direction.
+- **D.** To introduce unrelated product information.
+- **Correct Answer:** `B`
+- **Explanation:** Body copy develops and supports the central message with relevant detail.
+
+### Q13 — Multiple Choice
+**Prompt:** In the AIDA framework, what does the final letter represent?
+- **A.** Awareness.
+- **B.** Action.
+- **C.** Advertising.
+- **D.** Attraction.
+- **Correct Answer:** `B`
+- **Explanation:** AIDA stands for Attention, Interest, Desire and Action.
+
+### Q14 — Multiple Choice
+**Prompt:** A copywriter identifies a consumer problem, emphasises why it matters and introduces a product as the solution. Which framework are they applying?
+- **A.** FAB.
+- **B.** AIDA.
+- **C.** PAS.
+- **D.** STP.
+- **Correct Answer:** `C`
+- **Explanation:** PAS follows Problem, Agitation and Solution.
+
+### Q15 — Multiple Choice
+**Prompt:** What is the primary purpose of a creative territory?
+- **A.** To establish the final media budget.
+- **B.** To explore a particular creative direction for communicating the message.
+- **C.** To determine the brand’s organisational structure.
+- **D.** To list every available advertising format.
+- **Correct Answer:** `B`
+- **Explanation:** A creative territory explores a distinct creative direction for communicating the message.
+
+### Q16 — Multiple Choice
+**Prompt:** A writer develops several possible headlines before evaluating and selecting the strongest options. The initial generation of ideas demonstrates:
+- **A.** Convergent thinking.
+- **B.** Divergent thinking.
+- **C.** Passive thinking.
+- **D.** Editorial proofreading.
+- **Correct Answer:** `B`
+- **Explanation:** Generating multiple possible ideas is divergent thinking; selecting the strongest is convergent.
+
+### Q17 — Multiple Choice
+**Prompt:** Which rhetorical device is used in the line, "Your alarm clock hates Mondays"?
+- **A.** Simile.
+- **B.** Personification.
+- **C.** Alliteration.
+- **D.** Onomatopoeia.
+- **Correct Answer:** `B`
+- **Explanation:** Giving a human emotion like hate to an alarm clock is personification.
+
+### Q18 — Multiple Choice
+**Prompt:** What is the difference between brand voice and tone of voice?
+- **A.** Brand voice changes every day, while tone never changes.
+- **B.** Brand voice represents a consistent verbal personality, while tone adjusts to different situations.
+- **C.** Brand voice is only used in radio advertising.
+- **D.** They are exactly the same.
+- **Correct Answer:** `B`
+- **Explanation:** Brand voice is the consistent verbal personality; tone flexes to suit different situations.
+
+### Q19 — Multiple Choice
+**Prompt:** A brand has a playful personality but needs to communicate a serious service disruption. What should its copywriter do?
+- **A.** Ignore the situation and maintain a humorous tone.
+- **B.** Change the brand’s entire identity.
+- **C.** Use a more reassuring and appropriate tone while retaining the brand’s underlying voice.
+- **D.** Avoid communicating with customers.
+- **Correct Answer:** `C`
+- **Explanation:** Voice stays consistent while tone adapts to the seriousness of the situation.
+
+### Q20 — Multiple Choice
+**Prompt:** What is especially important when writing a radio advertisement?
+- **A.** The visual colour scheme.
+- **B.** How the words sound when spoken, including timing, pronunciation and delivery.
+- **C.** The number of paragraphs in the script.
+- **D.** The font used for the script.
+- **Correct Answer:** `B`
+- **Explanation:** Radio copy must work through sound, so rhythm, timing, pronunciation and delivery matter.
+
+### Q21 — Multiple Choice
+**Prompt:** A billboard is placed along a busy highway. Which copywriting approach is most appropriate?
+- **A.** A lengthy explanation of the product’s history.
+- **B.** A complex paragraph containing several benefits.
+- **C.** A clear, concise and quickly understandable message.
+- **D.** A detailed product specification sheet.
+- **Correct Answer:** `C`
+- **Explanation:** Outdoor audiences pass quickly, so the message must be clear, concise and instantly understandable.
+
+### Q22 — Multiple Choice
+**Prompt:** Which of the following is an example of microcopy?
+- **A.** A 2,000-word brand manifesto.
+- **B.** A button label that says "Create your account".
+- **C.** A television commercial script.
+- **D.** A full-page newspaper advertisement.
+- **Correct Answer:** `B`
+- **Explanation:** Microcopy is short interface text such as button labels and error messages.
+
+### Q23 — Multiple Choice
+**Prompt:** A landing page receives many visitors, but very few complete the registration process. Which copywriting improvement could help?
+- **A.** Add unrelated brand stories.
+- **B.** Make the value proposition and registration instructions clearer.
+- **C.** Remove all calls to action.
+- **D.** Increase the number of adjectives.
+- **Correct Answer:** `B`
+- **Explanation:** Clearer value and instructions reduce friction and help visitors complete registration.
+
+### Q24 — Multiple Choice
+**Prompt:** During the editing process, a copywriter discovers that a headline contains an unsupported claim about a product being the fastest in its category. What should they do?
+- **A.** Retain the claim because it sounds persuasive.
+- **B.** Make the claim even stronger.
+- **C.** Verify the claim and obtain appropriate evidence or revise the wording.
+- **D.** Replace it with another unsupported statistic.
+- **Correct Answer:** `C`
+- **Explanation:** Unsupported claims must be verified with evidence or revised to remain credible and responsible.
+
+### Q25 — Multiple Choice
+**Prompt:** Which of the following best describes effective creative feedback?
+- **A.** Telling the writer that the copy is bad without explaining why.
+- **B.** Focusing only on personal preferences.
+- **C.** Identifying what needs improvement and explaining how it relates to the communication objective.
+- **D.** Rewriting every line without considering the original idea.
+- **Correct Answer:** `C`
+- **Explanation:** Effective feedback identifies what to improve and connects it to the communication objective.
+
+## Section 2: True/False Questions (26–35)
+
+### Q26 — True/False
+**Prompt:** Copywriting is only concerned with making products sound attractive.
+- **Correct Answer:** `False`
+- **Explanation:** Copywriting serves communication objectives, not just making products sound attractive.
+
+### Q27 — True/False
+**Prompt:** A copywriter should understand the creative brief before developing advertising copy.
+- **Correct Answer:** `True`
+- **Explanation:** The creative brief defines the objective, audience and proposition that guide the copy.
+
+### Q28 — True/False
+**Prompt:** A consumer observation and a consumer insight mean exactly the same thing.
+- **Correct Answer:** `False`
+- **Explanation:** An observation is a surface fact; an insight explains the deeper motivation or tension behind it.
+
+### Q29 — True/False
+**Prompt:** A headline can be creative and still fail if the audience cannot understand its message.
+- **Correct Answer:** `True`
+- **Explanation:** Creativity that obscures the message fails to communicate effectively.
+
+### Q30 — True/False
+**Prompt:** A product feature explains what a product has or does, while a benefit explains why that feature matters to the consumer.
+- **Correct Answer:** `True`
+- **Explanation:** Features describe attributes; benefits translate them into consumer value.
+
+### Q31 — True/False
+**Prompt:** Every advertising headline must contain a call to action.
+- **Correct Answer:** `False`
+- **Explanation:** A call to action is not mandatory in every headline; relevance and clarity matter more.
+
+### Q32 — True/False
+**Prompt:** Brand voice should remain recognisable even when the tone changes across different communication situations.
+- **Correct Answer:** `True`
+- **Explanation:** Voice stays recognisable while tone adapts to context.
+
+### Q33 — True/False
+**Prompt:** A radio script should be evaluated only by how it looks when written on paper.
+- **Correct Answer:** `False`
+- **Explanation:** Radio copy must be evaluated by how it sounds when spoken.
+
+### Q34 — True/False
+**Prompt:** Divergent thinking involves generating multiple possible ideas before selecting the strongest direction.
+- **Correct Answer:** `True`
+- **Explanation:** Divergent thinking expands possibilities before convergent thinking narrows the choice.
+
+### Q35 — True/False
+**Prompt:** A copywriter can deliberately break conventional grammar for creative effect, provided the decision is intentional and appropriate.
+- **Correct Answer:** `True`
+- **Explanation:** Intentional rule-breaking can serve the message when it is deliberate and appropriate.
+
+## Section 3: Fill-in-the-Gap Questions (36–50)
+
+### Q36 — Fill-in-the-Gap
+**Prompt:** The prominent piece of advertising copy designed to attract attention and introduce the main message is called a __________.
+- **Accepted Answers:** `Headline` / `Advertising headline`
+- **Explanation:** The headline is the prominent attention-grabbing piece of copy introducing the main message.
+
+### Q37 — Fill-in-the-Gap
+**Prompt:** The short expression often associated with a brand’s broader identity or promise is known as a __________.
+- **Accepted Answers:** `Tagline` / `Brand tagline`
+- **Explanation:** A tagline is a short expression associated with a brand’s broader identity or promise.
+
+### Q38 — Fill-in-the-Gap
+**Prompt:** The text that supports and develops the main message of an advertisement is called __________ copy.
+- **Accepted Answers:** `Body` / `Body copy`
+- **Explanation:** Body copy supports and develops the advertisement’s main message.
+
+### Q39 — Fill-in-the-Gap
+**Prompt:** The central value or benefit a brand promises to deliver to its audience is its __________.
+- **Accepted Answers:** `Proposition` / `Value proposition`
+- **Explanation:** The central value or benefit a brand promises is its value proposition.
+
+### Q40 — Fill-in-the-Gap
+**Prompt:** Evidence that supports a brand’s promise and makes it believable is known as a reason to __________.
+- **Accepted Answers:** `Believe` / `Belief`
+- **Explanation:** A reason to believe provides evidence that makes the brand promise believable.
+
+### Q41 — Fill-in-the-Gap
+**Prompt:** The AIDA framework stands for Attention, Interest, Desire and __________.
+- **Accepted Answers:** `Action` / `Take action`
+- **Explanation:** AIDA stands for Attention, Interest, Desire and Action.
+
+### Q42 — Fill-in-the-Gap
+**Prompt:** The copywriting framework that follows Problem, Agitation and Solution is abbreviated as __________.
+- **Accepted Answers:** `PAS` / `Problem, Agitation, Solution`
+- **Explanation:** PAS stands for Problem, Agitation and Solution.
+
+### Q43 — Fill-in-the-Gap
+**Prompt:** Giving human characteristics to a non-human object or idea is known as __________.
+- **Accepted Answers:** `Personification` / `Personifying`
+- **Explanation:** Personification attributes human qualities to non-human objects or ideas.
+
+### Q44 — Fill-in-the-Gap
+**Prompt:** The consistent verbal personality expressed by a brand across its communication is its brand __________.
+- **Accepted Answers:** `Voice` / `Brand voice`
+- **Explanation:** Brand voice is a brand’s consistent verbal personality.
+
+### Q45 — Fill-in-the-Gap
+**Prompt:** The way a brand adjusts its verbal expression to suit a particular situation is its tone of __________.
+- **Accepted Answers:** `Voice` / `Tone of voice`
+- **Explanation:** Tone of voice is how verbal expression adjusts to a particular situation.
+
+### Q46 — Fill-in-the-Gap
+**Prompt:** The spoken narration heard over visuals in a video advertisement is called a __________-over.
+- **Accepted Answers:** `Voice`
+- **Explanation:** Narration heard over visuals is a voice-over.
+
+### Q47 — Fill-in-the-Gap
+**Prompt:** Short text used to guide people through digital interfaces, such as buttons and error messages, is called __________.
+- **Accepted Answers:** `Microcopy` / `UX microcopy`
+- **Explanation:** Short interface text such as button labels and error messages is microcopy.
+
+### Q48 — Fill-in-the-Gap
+**Prompt:** The process of generating several possible ideas and creative directions is known as __________ thinking.
+- **Accepted Answers:** `Divergent` / `Divergent thinking`
+- **Explanation:** Generating multiple ideas and directions is divergent thinking.
+
+### Q49 — Fill-in-the-Gap
+**Prompt:** The process of reviewing and improving existing copy to make it clearer, stronger or more effective is called __________.
+- **Accepted Answers:** `Editing` / `Rewriting` / `Copy editing`
+- **Explanation:** Reviewing and improving existing copy is editing.
+
+### Q50 — Fill-in-the-Gap
+**Prompt:** The action-oriented instruction that tells an audience what to do next is called a call to __________.
+- **Accepted Answers:** `Action` / `Call to action`
+- **Explanation:** A call to action tells the audience what action to take next.
+
+## Answer Key
+
+### Multiple-Choice (1–25)
+1 B · 2 C · 3 B · 4 B · 5 C · 6 C · 7 A · 8 C · 9 B · 10 C · 11 C · 12 B · 13 B · 14 C · 15 B · 16 B · 17 B · 18 B · 19 C · 20 B · 21 C · 22 B · 23 B · 24 C · 25 C
+
+### True/False (26–35)
+26 False · 27 True · 28 False · 29 True · 30 True · 31 False · 32 True · 33 False · 34 True · 35 True
+
+### Fill-in-the-Gap (36–50)
+36 Headline / Advertising headline · 37 Tagline / Brand tagline · 38 Body / Body copy · 39 Proposition / Value proposition · 40 Believe / Belief · 41 Action / Take action · 42 PAS / Problem, Agitation, Solution · 43 Personification / Personifying · 44 Voice / Brand voice · 45 Voice / Tone of voice · 46 Voice · 47 Microcopy / UX microcopy · 48 Divergent / Divergent thinking · 49 Editing / Rewriting / Copy editing · 50 Action / Call to action
+
+## Implementation Notes
+
+- **Question mix:** 25 multiple-choice (Q1–Q25), 10 True/False (Q26–Q35), 15 Fill-in-the-Gap (Q36–Q50).
+- **Difficulty progression:** Suggested coverage is Foundational (Q1–Q15, Q26–Q30, Q36–Q44) and Intermediate (Q16–Q25, Q31–Q35, Q45–Q50); the assessment is attached across all Copywriting levels.
+- **Option order:** MCQ option order may be randomised when presenting questions, while preserving the backend mapping for the correct answer.
+- **True/False data type:** True/False questions should store a Boolean value and be scored directly without string/text matching.
+- **Fill-in-the-Gap accepted variations:** Alternative answers are stored in the backend answer key separated by `|` and accepted during deterministic scoring.
+- **Question uniqueness:** Each question appears only once in this assessment; the 50-question bank is attached as a single mandatory brief appended to each Copywriting assessment set.
+- **Backend scoring:** Objective scoring is deterministic; no AI/Gemini evaluation is used for this assessment.
+- **Answer key protection:** Correct answers and explanations are stored and evaluated only in the backend and are not exposed to players.
+- **Assessment scope:** This bank tests foundational and intermediate copywriting knowledge. Higher-level practical assignments (headlines, taglines, radio scripts, captions, rewrites and creative territories) remain rubric-based and allow multiple valid creative answers.
+- **Player experience:** This addition appears alongside the existing Copywriting assessments without replacing any existing brief questions.

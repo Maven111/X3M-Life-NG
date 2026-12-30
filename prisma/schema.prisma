@@ -198,6 +198,7 @@ enum AIFeatureType {
   SALARY_NEGOTIATION
   NPC_CONVERSATION
   LEARNING_SUPPORT
+  RAG_RETRIEVAL
 }
 
 enum KnowledgeSourceType {
@@ -753,6 +754,7 @@ model AIInteractionLog {
   latencyMs        Int?          @map("latency_ms")
   validationPassed Boolean       @map("validation_passed")
   fallbackUsed     Boolean       @default(false) @map("fallback_used")
+  ragMetadata      Json?         @map("rag_metadata") @db.JsonB
   createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz
 
   @@index([playerId, feature, createdAt(sort: Desc)])

@@ -12,9 +12,9 @@ const TF_OPTIONS = [
 ];
 
 /**
- * 100-question Digital Strategy bank (KB-DIG-001):
+ * Master Digital Strategy bank (KB-DIG-001):
  * 50 MCQ, 25 True/False, 25 Fill-in-the-Gap.
- * Attached to Digital Strategy assessment sets as an additional objective assessment.
+ * seed-briefs selects a focused 10-question exam per brief (5 MCQ, 3 True/False, 2 scenario-based MCQ).
  */
 export const DIGITAL_STRATEGY_QUESTION_BANK: DigitalStrategyBankQuestion[] = [
   // ---------------------------------------------------------------------------
