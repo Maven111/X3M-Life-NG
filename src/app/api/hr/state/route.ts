@@ -5,6 +5,8 @@ import { prisma } from '@/lib/prisma';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { PlayerService } from '@/services/player.service';
 import { GameClockService } from '@/services/clock.service';
+import { OfficeEventService } from '@/services/office-event.service';
+import { GameSettingsService } from '@/services/game-settings.service';
 import {
   getEmployeeHrState,
   saveEmployeeHrState,
@@ -15,36 +17,28 @@ export const dynamic = 'force-dynamic';
 
 const HrActionSchema = z.discriminatedUnion('action', [
   z.object({
-    action: z.literal('check_in'),
-    dayKey: z.string().min(1).max(60),
-    dayName: z.string().min(1).max(24),
-    gameDay: z.number().int().min(1),
-    checkedInAt: z.string().min(1).max(24),
-    status: z.enum(['On Time', 'Late'])
+    action: z.literal('check_in')
   }),
   z.object({
-    action: z.literal('miss_checkin'),
-    dayKey: z.string().min(1).max(60),
-    dayName: z.string().min(1).max(24),
-    gameDay: z.number().int().min(1)
-  }),
-  z.object({
-    action: z.literal('adjust_engagement'),
-    delta: z.number().int().min(-25).max(25)
+    action: z.literal('miss_checkin')
   }),
   z.object({
     action: z.literal('apply_leave'),
     leaveType: z.string().min(2).max(60),
     days: z.union([z.literal(2), z.literal(5), z.literal(7)]),
-    currentGameDay: z.number().int().min(1)
+    currentGameDay: z.number().int().min(1).optional()
   }),
   z.object({
     action: z.literal('defer_leave'),
-    currentGameDay: z.number().int().min(1)
+    currentGameDay: z.number().int().min(1).optional()
   }),
   z.object({
     action: z.literal('visit_on_leave'),
-    currentGameDay: z.number().int().min(1)
+    currentGameDay: z.number().int().min(1).optional()
+  }),
+  z.object({
+    action: z.literal('sync_progression'),
+    progressionState: z.record(z.string(), z.unknown())
   })
 ]);
 
@@ -104,41 +98,63 @@ export async function POST(req: Request) {
 
     const state = await getEmployeeHrState(employee.id);
     const action = parsed.data;
+    const { clock } = await GameClockService.syncPlayerClock(player.id);
+    const serverDayKey = clock.formattedDate;
+    const serverDayName = clock.dayOfWeek;
+    const serverGameDay = clock.currentDay;
 
     if (action.action === 'check_in') {
-      if (!state.attendanceRecords.some((r) => r.dayKey === action.dayKey)) {
+      if (clock.isWeekend) {
+        return NextResponse.json(
+          { error: 'Check-in is only available on weekdays.' },
+          { status: 400 }
+        );
+      }
+      if (!state.attendanceRecords.some((r) => r.dayKey === serverDayKey)) {
+        const minsInDay = clock.currentHour * 60 + clock.currentMinute;
+        const derivedStatus: 'On Time' | 'Late' = minsInDay > 9 * 60 ? 'Late' : 'On Time';
         const rec: AttendanceRecordDTO = {
-          dayKey: action.dayKey,
-          dayName: action.dayName,
-          gameDay: action.gameDay,
-          checkedInAt: action.checkedInAt,
-          status: action.status,
+          dayKey: serverDayKey,
+          dayName: serverDayName,
+          gameDay: serverGameDay,
+          checkedInAt: clock.formattedTime,
+          status: derivedStatus,
           recordedAtIso: new Date().toISOString()
         };
         state.attendanceRecords = [rec, ...state.attendanceRecords].slice(0, 60);
       }
     } else if (action.action === 'miss_checkin') {
-      if (!state.attendanceRecords.some((r) => r.dayKey === action.dayKey)) {
+      if (clock.isWeekend || clock.currentHour < 10) {
+        return NextResponse.json(
+          { error: 'Missed check-in can only be recorded on weekdays at or after 10:00 AM.' },
+          { status: 400 }
+        );
+      }
+      if (!state.attendanceRecords.some((r) => r.dayKey === serverDayKey)) {
         const rec: AttendanceRecordDTO = {
-          dayKey: action.dayKey,
-          dayName: action.dayName,
-          gameDay: action.gameDay,
+          dayKey: serverDayKey,
+          dayName: serverDayName,
+          gameDay: serverGameDay,
           checkedInAt: '—',
           status: 'Missed',
           recordedAtIso: new Date().toISOString()
         };
         state.attendanceRecords = [rec, ...state.attendanceRecords].slice(0, 60);
 
-        // Issue a formal HR Query + persistent inbox letter every 2 missed weekday check-ins
+        await OfficeEventService.applyMissedCheckInPenalty(player.id, employee.id, clock.currentDay).catch(() => {});
+
+        // Issue a formal HR Query + persistent inbox letter based on configured hr.warning_thresholds
+        const settings = await GameSettingsService.getAll();
+        const threshold = Math.max(1, settings.hrWarnings.formalWarningAfterWarnings);
         const missedCount = state.attendanceRecords.filter((r) => r.status === 'Missed').length;
-        if (missedCount >= 2 && missedCount % 2 === 0) {
+        if (missedCount >= threshold && missedCount % threshold === 0) {
           const queryRecord = await prisma.hRRecord.create({
             data: {
               employeeId: employee.id,
               actionType: HRActionType.QUERY,
               severity: Math.min(3, Math.floor(missedCount / 2)),
               status: HRRecordStatus.OPEN,
-              reason: `Formal HR Query: ${missedCount} missed weekday check-ins recorded (latest: ${action.dayName}, Day ${action.gameDay}).`
+              reason: `Formal HR Query: ${missedCount} missed weekday check-ins recorded (latest: ${serverDayName}, Day ${serverGameDay}).`
             }
           });
           await prisma.employee.update({
@@ -171,14 +187,8 @@ export async function POST(req: Request) {
           });
         }
       }
-    } else if (action.action === 'adjust_engagement') {
-      state.officeEngagementScore = Math.max(
-        0,
-        Math.min(100, state.officeEngagementScore + action.delta)
-      );
     } else if (action.action === 'apply_leave') {
-      const { clock } = await GameClockService.syncPlayerClock(player.id);
-      const effectiveDay = Math.max(action.currentGameDay, clock.currentDay);
+      const effectiveDay = serverGameDay;
       const daysPost = Math.max(0, effectiveDay - employee.hiredGameDay);
       const cycle = Math.floor(daysPost / 60);
       if (daysPost < 60 || cycle <= state.lastLeaveCycle) {
@@ -197,15 +207,20 @@ export async function POST(req: Request) {
         voluntaryOfficeDay: null
       };
     } else if (action.action === 'defer_leave') {
-      const daysPost = Math.max(0, action.currentGameDay - employee.hiredGameDay);
+      const daysPost = Math.max(0, serverGameDay - employee.hiredGameDay);
       state.deferredLeaveCycle = Math.max(1, Math.floor(daysPost / 60));
     } else if (action.action === 'visit_on_leave') {
       if (state.activeLeave) {
         state.activeLeave = {
           ...state.activeLeave,
-          voluntaryOfficeDay: action.currentGameDay
+          voluntaryOfficeDay: serverGameDay
         };
       }
+    } else if (action.action === 'sync_progression') {
+      state.progressionState = {
+        ...(state.progressionState ?? {}),
+        ...action.progressionState
+      };
     }
 
     const saved = await saveEmployeeHrState(employee.id, state, user.id);

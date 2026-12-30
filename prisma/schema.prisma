@@ -236,6 +236,7 @@ model Player {
   wallet        Wallet?
   clockState    GameClockState?
   aiLogs        AIInteractionLog[]
+  officeEventClaims OfficeEventClaim[]
 
   @@map("players")
 }
@@ -361,6 +362,7 @@ model Employee {
   briefAssignments   BriefAssignment[]
   performanceRecords PerformanceRecord[]
   hrRecords          HRRecord[]
+  officeEventClaims  OfficeEventClaim[]
 
   @@index([playerId, isCurrent])
   @@index([organisationUnitId, status])
@@ -418,6 +420,7 @@ model SalaryNegotiation {
   bandMinSnapshot       Int                      @map("band_min_snapshot")
   bandMaxSnapshot       Int                      @map("band_max_snapshot")
   initialOffer          Int                      @map("initial_offer")
+  finalOffer            Int?                     @map("final_offer")
   playerRequestedSalary Int?                     @map("player_requested_salary")
   finalAgreedSalary     Int?                     @map("final_agreed_salary")
   status                SalaryNegotiationStatus  @default(IN_PROGRESS)
@@ -551,6 +554,7 @@ model BriefAssignment {
   assessmentSetItem   AssessmentSetItem? @relation(fields: [assessmentSetItemId], references: [id], onDelete: Restrict)
   status              AssignmentStatus   @default(PENDING)
   assignedAt          DateTime           @default(now()) @map("assigned_at") @db.Timestamptz
+  assignedGameDay     Int?               @map("assigned_game_day")
   dueAt               DateTime           @map("due_at") @db.Timestamptz
   dueGameTimestamp    DateTime           @map("due_game_timestamp") @db.Timestamptz
   gracePeriodEndsAt   DateTime?          @map("grace_period_ends_at") @db.Timestamptz
@@ -670,8 +674,31 @@ model Transaction {
   referenceId    String?              @map("reference_id") @db.Uuid
   createdAt      DateTime             @default(now()) @map("created_at") @db.Timestamptz
 
+  officeEventClaim OfficeEventClaim?
+
   @@index([walletId, createdAt(sort: Desc)])
   @@map("transactions")
+}
+
+model OfficeEventClaim {
+  id              String       @id @default(uuid()) @db.Uuid
+  playerId        String       @map("player_id") @db.Uuid
+  player          Player       @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  employeeId      String?      @map("employee_id") @db.Uuid
+  employee        Employee?    @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  eventType       String       @map("event_type") @db.VarChar(48)
+  claimGroup      String       @map("claim_group") @db.VarChar(64)
+  periodKey       String       @map("period_key") @db.VarChar(64)
+  gameDay         Int          @map("game_day")
+  amount          Int          @default(0)
+  engagementDelta Int          @default(0) @map("engagement_delta")
+  transactionId   String?      @unique @map("transaction_id") @db.Uuid
+  transaction     Transaction? @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  @@unique([playerId, claimGroup, periodKey])
+  @@index([playerId, createdAt(sort: Desc)])
+  @@map("office_event_claims")
 }
 
 model MarketplaceItem {
@@ -701,6 +728,7 @@ model InventoryItem {
   id                    String          @id @default(uuid()) @db.Uuid
   walletId              String          @map("wallet_id") @db.Uuid
   wallet                Wallet          @relation(fields: [walletId], references: [id], onDelete: Restrict)
+  purchaseIdempotencyKey String?        @unique @map("purchase_idempotency_key") @db.VarChar(128)
   itemId                String          @map("item_id") @db.Uuid
   item                  MarketplaceItem @relation(fields: [itemId], references: [id], onDelete: Restrict)
   purchasePriceSnapshot Int             @map("purchase_price_snapshot")

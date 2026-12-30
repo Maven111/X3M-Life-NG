@@ -218,8 +218,8 @@ export function CareerPromotionModal({
     }
   };
 
-  const handleAcceptOffer = async (agreedAmount: number) => {
-    if (!eligibility?.isEligible || submitting) return;
+  const handleAcceptOffer = async (_agreedAmount: number) => {
+    if (!eligibility?.isEligible || !negotiationId || submitting) return;
     setErrorMsg(null);
     setSubmitting(true);
     try {
@@ -227,8 +227,7 @@ export function CareerPromotionModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          requestedSalary: agreedAmount,
-          fromNegotiation: true
+          negotiationId
         })
       });
       const data = await res.json().catch(() => ({}));

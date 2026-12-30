@@ -1920,22 +1920,8 @@ export function X3MOfficeScene({
         } catch { }
         return next;
       });
-      if (hasEmployeeRecord) {
-        fetch('/api/hr/state', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'adjust_engagement', delta: Math.round(delta) })
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data) => {
-            if (typeof data?.hrState?.officeEngagementScore === 'number') {
-              setOfficeEngagementScore(data.hrState.officeEngagementScore);
-            }
-          })
-          .catch(() => { });
-      }
     },
-    [hasEmployeeRecord]
+    []
   );
   const [attributes, setAttributes] = useState<PlayerAttributes>(DEFAULT_PLAYER_ATTRIBUTES);
   const [attributesHydrated, setAttributesHydrated] = useState(false);
@@ -2480,6 +2466,10 @@ export function X3MOfficeScene({
         }
         if (hr.activeLeave) {
           setActiveLeave(hr.activeLeave);
+        }
+        const prog = hr.progressionState as Record<string, unknown> | undefined;
+        if (prog?.attributes && typeof prog.attributes === 'object') {
+          setAttributes(prog.attributes as PlayerAttributes);
         }
       })
       .catch(() => { });
@@ -3073,17 +3063,11 @@ export function X3MOfficeScene({
           }
           return updated;
         });
-        applyWalletEvent('missed_checkin', -50000);
         if (hasEmployeeRecord) {
           fetch('/api/hr/state', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              action: 'miss_checkin',
-              dayKey,
-              dayName,
-              gameDay: currentGameDay
-            })
+            body: JSON.stringify({ action: 'miss_checkin' })
           }).catch(() => { });
         }
         pushAgencyNotification({
@@ -4707,40 +4691,13 @@ export function X3MOfficeScene({
   );
 
   const handleSubmitPendingBrief = useCallback(
-    async (briefId: string, submissionText: string) => {
+    async (briefId: string, _submissionText: string) => {
       const target = pendingBriefs.find((b) => b.id === briefId);
       if (!target) return;
 
-      let score = 84;
-      let feedback =
+      const score = 84;
+      const feedback =
         'Sharp agency thinking! Your deliverable has been logged for your Lead to review ahead of client sign-off.';
-
-      try {
-        const res = await fetch('/api/briefs/evaluate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            briefTitle: target.title,
-            briefDescription: target.description,
-            careerTrack: trackName || jobTitle || 'Creative',
-            rubric: { originality: 35, strategy: 35, clarity: 30 },
-            submissionContent: submissionText
-          })
-        });
-        if (res.ok) {
-          const data = (await res.json()) as {
-            evaluation?: { score?: number; feedback?: string };
-          };
-          if (typeof data?.evaluation?.score === 'number') {
-            score = data.evaluation.score;
-          }
-          if (data?.evaluation?.feedback) {
-            feedback = data.evaluation.feedback;
-          }
-        }
-      } catch {
-        // Graceful fallback if evaluation service is offline
-      }
 
       setPendingBriefs((prev) =>
         prev.map((b) =>
@@ -4814,14 +4771,7 @@ export function X3MOfficeScene({
       fetch('/api/hr/state', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'check_in',
-          dayKey: dayKeyNow,
-          dayName: dayNameNow,
-          gameDay: currentGameDay,
-          checkedInAt: timePart,
-          status
-        })
+        body: JSON.stringify({ action: 'check_in' })
       }).catch(() => { });
     }
     showTimedReaction(`Checked in for ${dayNameNow} at ${timePart} · ${status}`, 4200);

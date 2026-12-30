@@ -22,6 +22,8 @@ import {
 import { RagService, type RetrievedChunkDTO } from '@/services/rag.service';
 import { recordRagRetrieval } from '@/services/ai-audit.service';
 import { EconomyService } from './economy.service';
+import { GameClockService } from './clock.service';
+import { GameSettingsService } from './game-settings.service';
 
 export type { SupportingReference };
 
@@ -195,6 +197,27 @@ export class BriefAssessmentService {
       throw new Error('Employee not found');
     }
 
+    const [{ currentGameTimestamp }, settings] = await Promise.all([
+      BriefAssessmentService.getAuthoritativeGameTime(employee.playerId),
+      GameSettingsService.getAll()
+    ]);
+    const graceCutoff = new Date(
+      currentGameTimestamp.getTime() - settings.absenceGrace.graceGameHours * 60 * 60 * 1000
+    );
+    await prisma.briefAssignment.updateMany({
+      where: {
+        employeeId: employee.id,
+        status: AssignmentStatus.PENDING,
+        attemptsUsed: 0,
+        dueGameTimestamp: { lt: graceCutoff }
+      },
+      data: {
+        status: AssignmentStatus.EXPIRED,
+        outcome: AssignmentOutcome.MISSED_DEADLINE,
+        latestScore: 0
+      }
+    });
+
     const activeSet = await prisma.assessmentSet.findFirst({
       where: {
         jobRoleId: employee.jobRoleId,
@@ -242,7 +265,10 @@ export class BriefAssessmentService {
       if (!currentVersion) continue;
 
       const deadlineHours = item.deadlineGameHoursOverride ?? currentVersion.deadlineGameHours;
-      const dueAt = new Date(now.getTime() + Math.max(1, deadlineHours) * 60 * 60 * 1000);
+      const { currentGameMinutes } = await BriefAssessmentService.getAuthoritativeGameTime(employee.playerId);
+      const dueAt = GameClockService.encodeGameTimestamp(
+        currentGameMinutes + Math.max(1, deadlineHours) * 60
+      );
 
       toCreate.push({
         employeeId: employee.id,
@@ -266,11 +292,31 @@ export class BriefAssessmentService {
     return activeSet.id;
   }
 
+  private static async getAuthoritativeGameTime(playerId: string) {
+    const { clock } = await GameClockService.syncPlayerClock(playerId);
+    const currentGameMinutes =
+      (clock.currentDay - 1) * 1440 + clock.currentHour * 60 + clock.currentMinute;
+    const currentGameTimestamp = GameClockService.encodeGameTimestamp(currentGameMinutes);
+    return { clock, currentGameMinutes, currentGameTimestamp };
+  }
+
   /**
    * Weekly Monday Brief Drop (11 AM - 1 PM, 7 in-game days deadline).
    * Ensures the employee has their active weekly track brief(s) assigned and returns the headline brief for the inbox alert.
    */
   public static async dropWeeklyTrackBrief(employeeId: string, now = new Date()) {
+    const employee = await prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: { playerId: true }
+    });
+    if (!employee) {
+      return { dropped: false, assignmentId: null, title: null, reward: 0, deadlineDays: 7 };
+    }
+    const { clock } = await BriefAssessmentService.getAuthoritativeGameTime(employee.playerId);
+    if (clock.dayOfWeek !== 'Monday') {
+      return { dropped: false, assignmentId: null, title: null, reward: 0, deadlineDays: 7 };
+    }
+
     await BriefAssessmentService.ensureLevelAssignments(employeeId, now);
 
     const pendingWeekly = await prisma.briefAssignment.findFirst({
@@ -286,14 +332,6 @@ export class BriefAssessmentService {
     });
 
     if (pendingWeekly) {
-      // Refresh deadline to 7 in-game days from this Monday drop if still pending with 0 attempts
-      if (pendingWeekly.attemptsUsed === 0) {
-        const sevenDaysDue = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-        await prisma.briefAssignment.update({
-          where: { id: pendingWeekly.id },
-          data: { dueAt: sevenDaysDue, dueGameTimestamp: sevenDaysDue }
-        });
-      }
       return {
         dropped: true,
         assignmentId: pendingWeekly.id,
@@ -312,6 +350,20 @@ export class BriefAssessmentService {
    * sets reward = ₦20,000, pass mark = 75%, maxAttempts = 3, and contributes to performance review.
    */
   public static async dropMidweekGenericBrief(employeeId: string, now = new Date()) {
+    const employee = await prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: { playerId: true }
+    });
+    if (!employee) {
+      return { dropped: false, alreadyPending: false, assignmentId: null, title: null, reward: 20000 };
+    }
+    const { clock, currentGameMinutes } = await BriefAssessmentService.getAuthoritativeGameTime(
+      employee.playerId
+    );
+    if (!['Tuesday', 'Wednesday', 'Thursday'].includes(clock.dayOfWeek)) {
+      return { dropped: false, alreadyPending: false, assignmentId: null, title: null, reward: 20000 };
+    }
+
     // If the employee already has an unattempted/pending mid-week brief, surface it instead of stacking duplicates
     const existingPending = await prisma.briefAssignment.findFirst({
       where: {
@@ -363,7 +415,9 @@ export class BriefAssessmentService {
     const pool = unseen.length > 0 ? unseen : allMidweekVersions;
     const picked = pool[Math.floor(Math.random() * pool.length)];
 
-    const dueAt = new Date(now.getTime() + Math.max(24, picked.deadlineGameHours) * 60 * 60 * 1000);
+    const dueAt = GameClockService.encodeGameTimestamp(
+      currentGameMinutes + Math.max(24, picked.deadlineGameHours) * 60
+    );
     const created = await prisma.briefAssignment.create({
       data: {
         employeeId,
@@ -400,6 +454,27 @@ export class BriefAssessmentService {
     if (!employee) {
       throw new Error('Employee not found');
     }
+
+    const [{ currentGameTimestamp }, settings] = await Promise.all([
+      BriefAssessmentService.getAuthoritativeGameTime(employee.playerId),
+      GameSettingsService.getAll()
+    ]);
+    const graceCutoff = new Date(
+      currentGameTimestamp.getTime() - settings.absenceGrace.graceGameHours * 60 * 60 * 1000
+    );
+    await prisma.briefAssignment.updateMany({
+      where: {
+        employeeId: employee.id,
+        status: AssignmentStatus.PENDING,
+        attemptsUsed: 0,
+        dueGameTimestamp: { lt: graceCutoff }
+      },
+      data: {
+        status: AssignmentStatus.EXPIRED,
+        outcome: AssignmentOutcome.MISSED_DEADLINE,
+        latestScore: 0
+      }
+    });
 
     const activeSet = await prisma.assessmentSet.findFirst({
       where: {
@@ -848,7 +923,17 @@ export class BriefAssessmentService {
     }
 
     const nextAttemptNumber = assignment.attemptsUsed + 1;
-    const isLate = now.getTime() > assignment.dueAt.getTime();
+    const [{ currentGameTimestamp }, settings] = await Promise.all([
+      BriefAssessmentService.getAuthoritativeGameTime(assignment.employee.playerId),
+      GameSettingsService.getAll()
+    ]);
+    const deadlineTs = assignment.dueGameTimestamp ?? assignment.dueAt;
+    const graceMs = settings.absenceGrace.graceGameHours * 60 * 60 * 1000;
+    const isLate = currentGameTimestamp.getTime() > deadlineTs.getTime() + graceMs;
+    if (isLate) {
+      finalScore = Math.max(0, finalScore - 10);
+      summary = `${summary} (Late submission: -10% penalty)`;
+    }
     const outcome = resolveOutcome(finalScore, minRequiredScore);
 
     // 4. Atomic Transaction: Record Submission, Evaluation, Assignment Update, Employee Aggregate & Reward

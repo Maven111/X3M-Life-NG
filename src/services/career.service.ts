@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/prisma';
 import { invalidatePlayerCache } from './player.service';
 import { BriefAssessmentService } from './brief-assessment.service';
+import { computeAttendancePercent, getEmployeeHrState } from './hr-state.service';
 import {
   CareerEventType,
   SalaryNegotiationContext,
@@ -141,15 +142,23 @@ export class CareerService {
       include: { salaryBand: true }
     });
 
+    const hrState =
+      typeof attendancePercentOverride === 'number' && typeof engagementScoreOverride === 'number'
+        ? null
+        : await getEmployeeHrState(employee.id);
     const briefsScore = Math.max(0, Math.min(100, Math.round(employee.performanceScore)));
     const attendanceScore =
       typeof attendancePercentOverride === 'number'
         ? Math.max(0, Math.min(100, Math.round(attendancePercentOverride)))
-        : 100;
+        : computeAttendancePercent(
+            hrState?.attendanceRecords ?? [],
+            currentGameDay,
+            employee.hiredGameDay
+          );
     const engagementScore =
       typeof engagementScoreOverride === 'number'
         ? Math.max(0, Math.min(100, Math.round(engagementScoreOverride)))
-        : 100;
+        : (hrState?.officeEngagementScore ?? 75);
     const compositeScore = Math.round(
       briefsScore * PROMOTION_WEIGHT_BRIEFS +
         attendanceScore * PROMOTION_WEIGHT_ATTENDANCE +
@@ -270,8 +279,7 @@ export class CareerService {
   public static async executePromotion(
     employeeId: string,
     currentGameDay: number,
-    negotiatedSalary?: number,
-    fromNegotiation = false
+    negotiationId: string
   ) {
     const eligibility = await this.evaluatePromotionEligibility(employeeId, currentGameDay);
     if (!eligibility.isEligible || !eligibility.nextLevel) {
@@ -305,14 +313,31 @@ export class CareerService {
         throw new Error(`Target role for level ${eligibility.nextLevel} not found in track.`);
       }
 
-      // Server-authoritative salary determination (exact agreed HR offer if from negotiation, else band-clamped)
-      const requested = negotiatedSalary ?? nextRole.salaryBand.minSalary;
-      const approvedSalary = fromNegotiation
-        ? Math.max(employee.currentSalary, Math.round(requested))
-        : Math.min(
-            nextRole.salaryBand.maxSalary,
-            Math.max(nextRole.salaryBand.minSalary, Math.round(requested))
-          );
+      const negotiation = await tx.salaryNegotiation.findFirst({
+        where: {
+          id: negotiationId,
+          employeeId: employee.id,
+          targetJobRoleId: nextRole.id,
+          status: SalaryNegotiationStatus.IN_PROGRESS
+        }
+      });
+
+      if (!negotiation) {
+        throw new Error('Active salary negotiation record not found for this employee and target role.');
+      }
+
+      // Extract the latest server-recorded HR offer from the negotiation transcript
+      const transcript = Array.isArray(negotiation.transcript)
+        ? (negotiation.transcript as Array<Record<string, unknown>>)
+        : [];
+      const lastHrTurn = [...transcript].reverse().find((t) => t.speaker === 'hr');
+      const serverOffer =
+        typeof lastHrTurn?.amount === 'number' ? lastHrTurn.amount : negotiation.initialOffer;
+
+      const approvedSalary = Math.min(
+        nextRole.salaryBand.maxSalary,
+        Math.max(nextRole.salaryBand.minSalary, Math.max(employee.currentSalary, Math.round(serverOffer)))
+      );
 
       // 1. Update employee to next role in the same career track (respecting composite FK)
       const updatedEmployee = await tx.employee.update({
@@ -333,37 +358,13 @@ export class CareerService {
         }
       });
 
-      // 2. Record SalaryNegotiation audit snapshot
+      // 2. Mark the existing SalaryNegotiation ACCEPTED
       const now = new Date();
-      await tx.salaryNegotiation.create({
+      await tx.salaryNegotiation.update({
+        where: { id: negotiation.id },
         data: {
-          employeeId: employee.id,
-          targetJobRoleId: nextRole.id,
-          context: SalaryNegotiationContext.PROMOTION,
-          bandMinSnapshot: nextRole.salaryBand.minSalary,
-          bandMaxSnapshot: nextRole.salaryBand.maxSalary,
-          initialOffer: nextRole.salaryBand.minSalary,
-          playerRequestedSalary: negotiatedSalary != null ? Math.round(negotiatedSalary) : null,
           finalAgreedSalary: approvedSalary,
           status: SalaryNegotiationStatus.ACCEPTED,
-          transcript: [
-            {
-              speaker: 'HR',
-              message: `Opening promotion offer for ${nextRole.title} (${nextRole.gradeLevel}): ₦${nextRole.salaryBand.minSalary.toLocaleString()}/mo.`
-            },
-            ...(negotiatedSalary != null
-              ? [
-                  {
-                    speaker: 'PLAYER',
-                    message: `Requested ₦${Math.round(negotiatedSalary).toLocaleString()}/mo.`
-                  }
-                ]
-              : []),
-            {
-              speaker: 'HR',
-              message: `Final approved salary within ${nextRole.gradeLevel} band: ₦${approvedSalary.toLocaleString()}/mo.`
-            }
-          ],
           resolvedAt: now
         }
       });

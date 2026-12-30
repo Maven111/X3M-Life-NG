@@ -1,4 +1,3 @@
-import { randomUUID } from 'crypto';
 import { prisma } from '@/lib/prisma';
 import {
   InventoryStatus,
@@ -52,6 +51,23 @@ export class EconomyService {
   }
 
   /**
+   * Lock a wallet row for the duration of a transaction so concurrent debits/credits serialize.
+   */
+  public static async lockWallet(tx: Prisma.TransactionClient, walletId: string) {
+    const rows = await tx.$queryRaw<Array<{ id: string; balance: number; currency: string }>>`
+      SELECT id, balance, currency
+      FROM wallets
+      WHERE id = ${walletId}::uuid
+      FOR UPDATE
+    `;
+    const wallet = rows[0];
+    if (!wallet) {
+      throw new Error(`Wallet not found: ${walletId}`);
+    }
+    return wallet;
+  }
+
+  /**
    * Execute an atomic, idempotent wallet balance mutation + append-only Transaction ledger entry.
    * Accepts an optional Prisma transaction client `txClient` so other services can compose atomically.
    */
@@ -59,7 +75,12 @@ export class EconomyService {
     params: WalletTransactionParams,
     txClient?: Prisma.TransactionClient
   ) {
+    if (!Number.isInteger(params.amount)) {
+      throw new Error('Transaction amount must be a positive whole Naira integer.');
+    }
+
     const run = async (tx: Prisma.TransactionClient) => {
+      const wallet = await EconomyService.lockWallet(tx, params.walletId);
       const existingTx = await tx.transaction.findUnique({
         where: { idempotencyKey: params.idempotencyKey }
       });
@@ -72,15 +93,8 @@ export class EconomyService {
         };
       }
 
-      const wallet = await tx.wallet.findUnique({
-        where: { id: params.walletId }
-      });
-      if (!wallet) {
-        throw new Error(`Wallet not found: ${params.walletId}`);
-      }
-
       const magnitude = Math.round(Math.abs(params.amount));
-      if (magnitude <= 0) {
+      if (!Number.isInteger(params.amount) || magnitude <= 0) {
         throw new Error('Transaction amount must be a positive whole Naira integer.');
       }
 
@@ -90,14 +104,14 @@ export class EconomyService {
         );
       }
 
-      const updatedBalance =
-        params.direction === TransactionDirection.CREDIT
-          ? wallet.balance + magnitude
-          : wallet.balance - magnitude;
-
       const updatedWallet = await tx.wallet.update({
         where: { id: wallet.id },
-        data: { balance: updatedBalance }
+        data: {
+          balance:
+            params.direction === TransactionDirection.CREDIT
+              ? { increment: magnitude }
+              : { decrement: magnitude }
+        }
       });
 
       const ledgerEntry = await tx.transaction.create({
@@ -220,11 +234,35 @@ export class EconomyService {
    */
   public static async purchaseMarketplaceItem(
     playerId: string,
-    identifier: { itemId?: string; slug?: string }
+    identifier: { itemId?: string; slug?: string; idempotencyKey: string }
   ) {
     const wallet = await EconomyService.ensureWallet(playerId);
+    const txKey = `purchase:${wallet.id}:${identifier.idempotencyKey}`;
+    if (txKey.length > 128) {
+      throw new Error('Invalid purchase idempotency key.');
+    }
 
     return await prisma.$transaction(async (tx) => {
+      await EconomyService.lockWallet(tx, wallet.id);
+
+      const existingTxn = await tx.transaction.findUnique({ where: { idempotencyKey: txKey } });
+      if (existingTxn) {
+        const existingInventory = await tx.inventoryItem.findUnique({
+          where: { purchaseIdempotencyKey: txKey },
+          include: { item: true }
+        });
+        if (!existingInventory) {
+          throw new Error('Purchase is already being processed. Please retry.');
+        }
+        return {
+          success: true,
+          newBalance: existingTxn.balanceAfter,
+          inventoryItem: existingInventory,
+          transaction: existingTxn,
+          idempotencyHit: true
+        };
+      }
+
       const [item, employee] = await Promise.all([
         identifier.itemId
           ? tx.marketplaceItem.findUnique({ where: { id: identifier.itemId } })
@@ -263,7 +301,7 @@ export class EconomyService {
           type: TransactionType.MARKETPLACE_PURCHASE,
           direction: TransactionDirection.DEBIT,
           description: `Purchased ${item.name}`,
-          idempotencyKey: `purchase:${wallet.id}:${item.id}:${randomUUID()}`,
+          idempotencyKey: txKey,
           referenceType: 'MARKETPLACE_ITEM',
           referenceId: item.id
         },
@@ -274,6 +312,7 @@ export class EconomyService {
       const inventoryRecord = await tx.inventoryItem.create({
         data: {
           walletId: wallet.id,
+          purchaseIdempotencyKey: txKey,
           itemId: item.id,
           purchasePriceSnapshot: item.price,
           resaleValueSnapshot: resaleSnapshot,
@@ -286,7 +325,8 @@ export class EconomyService {
         success: true,
         newBalance: debitResult.newBalance,
         inventoryItem: inventoryRecord,
-        transaction: debitResult.transaction
+        transaction: debitResult.transaction,
+        idempotencyHit: false
       };
     });
   }
