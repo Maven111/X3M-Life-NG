@@ -25,6 +25,15 @@ export interface CareerEligibilityDTO {
     maxSalary: number;
     currency: string;
   } | null;
+  gradeBreakdown?: {
+    briefsScore: number;
+    briefsWeight: number;
+    attendanceScore: number;
+    attendanceWeight: number;
+    engagementScore: number;
+    engagementWeight: number;
+    compositeScore: number;
+  };
   requirements: {
     performanceScore: {
       current: number;
@@ -337,31 +346,55 @@ export function CareerPromotionModal({
               </div>
 
               <div className="space-y-2">
-                <div className="p-3 rounded-xl bg-surface-container-low border border-outline-variant/40 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Sparkles
-                      className={`w-4 h-4 ${
-                        eligibility.requirements.performanceScore.met
-                          ? 'text-emerald-500'
-                          : 'text-amber-500'
-                      }`}
-                    />
-                    <div>
-                      <div className="text-xs font-bold font-heading text-foreground">
-                        Aggregate Score (90–100%)
-                      </div>
-                      <div className="text-[11px] text-surface-foreground/65 font-body">
-                        Current: {eligibility.requirements.performanceScore.current}% · Required:{' '}
-                        {eligibility.requirements.performanceScore.required}%–100%
+                <div className="p-3 rounded-xl bg-surface-container-low border border-outline-variant/40 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Sparkles
+                        className={`w-4 h-4 ${
+                          eligibility.requirements.performanceScore.met
+                            ? 'text-emerald-500'
+                            : 'text-amber-500'
+                        }`}
+                      />
+                      <div>
+                        <div className="text-xs font-bold font-heading text-foreground">
+                          Promotion Grade (90–100%)
+                        </div>
+                        <div className="text-[11px] text-surface-foreground/65 font-body">
+                          Composite: {eligibility.requirements.performanceScore.current}% · Target:{' '}
+                          {eligibility.requirements.performanceScore.required}%–100%
+                        </div>
                       </div>
                     </div>
+                    <Badge
+                      variant={eligibility.requirements.performanceScore.met ? 'success' : 'warning'}
+                      size="sm"
+                    >
+                      {eligibility.requirements.performanceScore.met ? 'Met' : 'Below 90%'}
+                    </Badge>
                   </div>
-                  <Badge
-                    variant={eligibility.requirements.performanceScore.met ? 'success' : 'warning'}
-                    size="sm"
-                  >
-                    {eligibility.requirements.performanceScore.met ? 'Met' : 'Below 90%'}
-                  </Badge>
+                  {eligibility.gradeBreakdown && (
+                    <div className="grid grid-cols-3 gap-1.5 pt-1 border-t border-outline-variant/30 text-[10px] font-body">
+                      <div className="px-2 py-1 rounded-lg bg-surface-container text-center">
+                        <div className="text-surface-foreground/60">Briefs (60%)</div>
+                        <div className="font-display font-bold text-foreground">
+                          {eligibility.gradeBreakdown.briefsScore}%
+                        </div>
+                      </div>
+                      <div className="px-2 py-1 rounded-lg bg-surface-container text-center">
+                        <div className="text-surface-foreground/60">Attendance (25%)</div>
+                        <div className="font-display font-bold text-foreground">
+                          {eligibility.gradeBreakdown.attendanceScore}%
+                        </div>
+                      </div>
+                      <div className="px-2 py-1 rounded-lg bg-surface-container text-center">
+                        <div className="text-surface-foreground/60">Engagement (15%)</div>
+                        <div className="font-display font-bold text-foreground">
+                          {eligibility.gradeBreakdown.engagementScore}%
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-3 rounded-xl bg-surface-container-low border border-outline-variant/40 flex items-center justify-between gap-2">

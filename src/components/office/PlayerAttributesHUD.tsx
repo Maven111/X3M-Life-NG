@@ -2,22 +2,13 @@
 
 import React, { useState } from 'react';
 import { Brain, ChevronDown, ChevronUp, Heart, MessageCircle, Sparkles, Zap } from 'lucide-react';
+import {
+  DEFAULT_PLAYER_ATTRIBUTES,
+  type PlayerAttributes
+} from './energySimulation';
 
-export interface PlayerAttributes {
-  energy: number;
-  creativity: number;
-  criticalThinking: number;
-  communication: number;
-  mentalHealth: number;
-}
-
-export const DEFAULT_PLAYER_ATTRIBUTES: PlayerAttributes = {
-  energy: 88,
-  creativity: 74,
-  criticalThinking: 70,
-  communication: 72,
-  mentalHealth: 82
-};
+export { DEFAULT_PLAYER_ATTRIBUTES };
+export type { PlayerAttributes };
 
 interface StatMeta {
   key: keyof Omit<PlayerAttributes, 'energy'>;

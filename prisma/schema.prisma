@@ -198,6 +198,20 @@ enum AIFeatureType {
   SALARY_NEGOTIATION
   NPC_CONVERSATION
   LEARNING_SUPPORT
+  RAG_RETRIEVAL
+}
+
+enum KnowledgeSourceType {
+  CURATED_ADVERTISING
+  EDUCATIONAL_MATERIAL
+  APPROVED_AGENCY_GUIDE
+  TRUSTED_EXTERNAL
+}
+
+enum KnowledgeSourceStatus {
+  DRAFT
+  APPROVED
+  RETIRED
 }
 
 // ------------------------------------------------------------------------------
@@ -275,8 +289,9 @@ model CareerTrack {
   description String
   isActive    Boolean @default(true) @map("is_active")
 
-  jobRoles JobRole[]
-  briefs   Brief[]
+  jobRoles         JobRole[]
+  briefs           Brief[]
+  knowledgeSources KnowledgeSource[]
 
   @@map("career_tracks")
 }
@@ -309,6 +324,7 @@ model JobRole {
 
   employees          Employee[]
   salaryNegotiations SalaryNegotiation[]
+  assessmentSets     AssessmentSet[]
 
   @@unique([careerTrackId, level])
   @@unique([careerTrackId, id])
@@ -332,6 +348,7 @@ model Employee {
   performanceScore   Float            @default(70.0) @map("performance_score")
   experiencePoints   Int              @default(0) @map("experience_points")
   warningCount       Int              @default(0) @map("warning_count")
+  hrState            Json?            @default("{}") @map("hr_state") @db.JsonB
   status             EmploymentStatus @default(PROBATION)
   isCurrent          Boolean          @default(true) @map("is_current")
   hiredAt            DateTime         @default(now()) @map("hired_at") @db.Timestamptz
@@ -428,10 +445,57 @@ model Brief {
   createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz
   updatedAt     DateTime      @updatedAt @map("updated_at") @db.Timestamptz
 
-  versions BriefVersion[]
+  versions        BriefVersion[]
+  assessmentItems AssessmentSetItem[]
 
   @@index([category, careerTrackId, status])
   @@map("briefs")
+}
+
+// ------------------------------------------------------------------------------
+// Layer 2: Assessment Structure (Career-Level Assessment Sets & Scoring Rules)
+// ------------------------------------------------------------------------------
+
+model AssessmentSet {
+  id                    String      @id @default(uuid()) @db.Uuid
+  jobRoleId             String      @map("job_role_id") @db.Uuid
+  jobRole               JobRole     @relation(fields: [jobRoleId], references: [id], onDelete: Restrict)
+  versionNumber         Int         @default(1) @map("version_number")
+  isCurrent             Boolean     @default(false) @map("is_current")
+  title                 String      @db.VarChar(160)
+  description           String?
+  passingAggregateScore Int         @default(90) @map("passing_aggregate_score")
+  minAttendancePercent  Int         @default(75) @map("min_attendance_percent")
+  status                BriefStatus @default(ACTIVE)
+  createdAt             DateTime    @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt             DateTime    @updatedAt @map("updated_at") @db.Timestamptz
+
+  items AssessmentSetItem[]
+
+  @@unique([jobRoleId, versionNumber])
+  @@index([jobRoleId, isCurrent])
+  @@map("assessment_sets")
+}
+
+model AssessmentSetItem {
+  id                        String        @id @default(uuid()) @db.Uuid
+  assessmentSetId           String        @map("assessment_set_id") @db.Uuid
+  assessmentSet             AssessmentSet @relation(fields: [assessmentSetId], references: [id], onDelete: Restrict)
+  briefId                   String        @map("brief_id") @db.Uuid
+  brief                     Brief         @relation(fields: [briefId], references: [id], onDelete: Restrict)
+  orderIndex                Int           @map("order_index")
+  isMandatory               Boolean       @default(true) @map("is_mandatory")
+  weight                    Float         @default(1.0)
+  maxAttempts               Int           @default(3) @map("max_attempts")
+  minPassingScore           Int?          @default(75) @map("min_passing_score")
+  deadlineGameHoursOverride Int?          @map("deadline_game_hours_override")
+
+  assignments BriefAssignment[]
+
+  @@unique([assessmentSetId, briefId])
+  @@unique([assessmentSetId, orderIndex])
+  @@index([briefId])
+  @@map("assessment_set_items")
 }
 
 model BriefVersion {
@@ -453,8 +517,9 @@ model BriefVersion {
   referenceSnapshot String?          @map("reference_snapshot")
   publishedAt       DateTime         @default(now()) @map("published_at") @db.Timestamptz
 
-  questions   BriefQuestion[]
-  assignments BriefAssignment[]
+  questions      BriefQuestion[]
+  assignments    BriefAssignment[]
+  referenceLinks BriefReferenceLink[]
 
   @@unique([briefId, versionNumber])
   @@index([briefId, isCurrent])
@@ -468,7 +533,7 @@ model BriefQuestion {
   orderIndex       Int          @map("order_index")
   prompt           String
   options          Json         @db.JsonB
-  correctOptionKey String       @map("correct_option_key") @db.VarChar(32)
+  correctOptionKey String       @map("correct_option_key") @db.VarChar(160)
   explanation      String
   points           Int          @default(10)
 
@@ -477,29 +542,36 @@ model BriefQuestion {
 }
 
 model BriefAssignment {
-  id               String             @id @default(uuid()) @db.Uuid
-  employeeId       String             @map("employee_id") @db.Uuid
-  employee         Employee           @relation(fields: [employeeId], references: [id], onDelete: Restrict)
-  briefVersionId   String             @map("brief_version_id") @db.Uuid
-  briefVersion     BriefVersion       @relation(fields: [briefVersionId], references: [id], onDelete: Restrict)
-  status           AssignmentStatus   @default(PENDING)
-  assignedAt       DateTime           @default(now()) @map("assigned_at") @db.Timestamptz
-  dueAt            DateTime           @map("due_at") @db.Timestamptz
-  dueGameTimestamp DateTime           @map("due_game_timestamp") @db.Timestamptz
-  gracePeriodEndsAt DateTime?         @map("grace_period_ends_at") @db.Timestamptz
-  outcome          AssignmentOutcome?
+  id                  String             @id @default(uuid()) @db.Uuid
+  employeeId          String             @map("employee_id") @db.Uuid
+  employee            Employee           @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  briefVersionId      String             @map("brief_version_id") @db.Uuid
+  briefVersion        BriefVersion       @relation(fields: [briefVersionId], references: [id], onDelete: Restrict)
+  assessmentSetItemId String?            @map("assessment_set_item_id") @db.Uuid
+  assessmentSetItem   AssessmentSetItem? @relation(fields: [assessmentSetItemId], references: [id], onDelete: Restrict)
+  status              AssignmentStatus   @default(PENDING)
+  assignedAt          DateTime           @default(now()) @map("assigned_at") @db.Timestamptz
+  dueAt               DateTime           @map("due_at") @db.Timestamptz
+  dueGameTimestamp    DateTime           @map("due_game_timestamp") @db.Timestamptz
+  gracePeriodEndsAt   DateTime?          @map("grace_period_ends_at") @db.Timestamptz
+  outcome             AssignmentOutcome?
+  latestScore         Int?               @map("latest_score")
+  attemptsUsed        Int                @default(0) @map("attempts_used")
+  maxAttempts         Int                @default(3) @map("max_attempts")
 
-  submission BriefSubmission?
+  submissions BriefSubmission[]
 
   @@index([employeeId, status])
+  @@index([employeeId, assessmentSetItemId])
   @@index([dueAt])
   @@map("brief_assignments")
 }
 
 model BriefSubmission {
   id               String          @id @default(uuid()) @db.Uuid
-  assignmentId     String          @unique @map("assignment_id") @db.Uuid
+  assignmentId     String          @map("assignment_id") @db.Uuid
   assignment       BriefAssignment @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
+  attemptNumber    Int             @default(1) @map("attempt_number")
   objectiveAnswers Json?           @map("objective_answers") @db.JsonB
   writtenResponse  String?         @map("written_response")
   isLate           Boolean         @default(false) @map("is_late")
@@ -507,6 +579,8 @@ model BriefSubmission {
 
   evaluation Evaluation?
 
+  @@unique([assignmentId, attemptNumber])
+  @@index([assignmentId, submittedAt(sort: Desc)])
   @@map("brief_submissions")
 }
 
@@ -680,8 +754,60 @@ model AIInteractionLog {
   latencyMs        Int?          @map("latency_ms")
   validationPassed Boolean       @map("validation_passed")
   fallbackUsed     Boolean       @default(false) @map("fallback_used")
+  ragMetadata      Json?         @map("rag_metadata") @db.JsonB
   createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz
 
   @@index([playerId, feature, createdAt(sort: Desc)])
   @@map("ai_interaction_logs")
+}
+
+// ------------------------------------------------------------------------------
+// Domain 11: AI Knowledge Base (pgvector RAG — Phase 4)
+// ------------------------------------------------------------------------------
+
+model KnowledgeSource {
+  id            String                @id @default(uuid()) @db.Uuid
+  title         String                @db.VarChar(180)
+  sourceType    KnowledgeSourceType   @map("source_type")
+  careerTrackId String?               @map("career_track_id") @db.Uuid
+  careerTrack   CareerTrack?          @relation(fields: [careerTrackId], references: [id], onDelete: Restrict)
+  version       Int                   @default(1)
+  status        KnowledgeSourceStatus @default(APPROVED)
+  contentHash   String                @unique @map("content_hash") @db.VarChar(64)
+  createdAt     DateTime              @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt     DateTime              @updatedAt @map("updated_at") @db.Timestamptz
+
+  chunks         KnowledgeChunk[]
+  referenceLinks BriefReferenceLink[]
+
+  @@index([status, careerTrackId])
+  @@map("knowledge_sources")
+}
+
+model KnowledgeChunk {
+  id         String                       @id @default(uuid()) @db.Uuid
+  sourceId   String                       @map("source_id") @db.Uuid
+  source     KnowledgeSource              @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  chunkIndex Int                          @map("chunk_index")
+  content    String
+  metadata   Json?                        @db.JsonB
+  embedding  Unsupported("vector(768)")?
+  createdAt  DateTime                     @default(now()) @map("created_at") @db.Timestamptz
+
+  @@unique([sourceId, chunkIndex])
+  @@index([sourceId])
+  @@map("knowledge_chunks")
+}
+
+model BriefReferenceLink {
+  id                String          @id @default(uuid()) @db.Uuid
+  briefVersionId    String          @map("brief_version_id") @db.Uuid
+  briefVersion      BriefVersion    @relation(fields: [briefVersionId], references: [id], onDelete: Cascade)
+  knowledgeSourceId String          @map("knowledge_source_id") @db.Uuid
+  knowledgeSource   KnowledgeSource @relation(fields: [knowledgeSourceId], references: [id], onDelete: Cascade)
+  createdAt         DateTime        @default(now()) @map("created_at") @db.Timestamptz
+
+  @@unique([briefVersionId, knowledgeSourceId])
+  @@index([knowledgeSourceId])
+  @@map("brief_reference_links")
 }

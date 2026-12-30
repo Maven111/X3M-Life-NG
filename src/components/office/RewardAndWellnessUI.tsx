@@ -321,7 +321,7 @@ export function ReturnFromWalkModal({ onReturn }: { onReturn: () => void }) {
 }
 
 /**
- * Prompt shown automatically when the player reaches a 45-game-day leave milestone.
+ * Prompt shown automatically when the player reaches a 60-game-day post-onboarding leave milestone.
  * Gives the choice to "Apply for Leave" (2 / 5 / 7 days) or "Not Ready for Leave".
  */
 export function LeaveEligibilityPromptModal({
@@ -337,7 +337,7 @@ export function LeaveEligibilityPromptModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="45-Day Leave Milestone"
+      aria-label="60-Day Leave Milestone"
       className="fixed top-20 left-1/2 -translate-x-1/2 z-40 w-[calc(100vw-1.5rem)] max-w-md animate-in fade-in slide-in-from-top-4 duration-300"
     >
       <div className="rounded-2xl bg-[#11151E]/95 backdrop-blur-xl border border-emerald-400/45 shadow-[0_18px_50px_rgba(0,0,0,0.55)] overflow-hidden text-white">
@@ -345,7 +345,7 @@ export function LeaveEligibilityPromptModal({
           <div className="flex items-center gap-2">
             <CalendarCheck2 className="w-4 h-4 text-emerald-300 shrink-0" />
             <span className="text-[11px] font-display font-bold uppercase tracking-wider text-emerald-300">
-              45-Day Leave Milestone · Day {currentDay}
+              60-Day Leave Milestone · Day {currentDay}
             </span>
           </div>
           <Badge variant="success" size="sm">
@@ -356,11 +356,11 @@ export function LeaveEligibilityPromptModal({
         <div className="p-4 sm:p-5 space-y-4">
           <div>
             <h3 className="text-sm sm:text-base font-display font-bold text-white leading-snug">
-              You have completed 45 game days at X3M Ideas!
+              You have completed 60 game days post-onboarding at X3M Ideas!
             </h3>
             <p className="text-xs text-white/75 font-body mt-1 leading-relaxed">
-              Your paid leave window is now open. You can apply for 2 days, 5 days, or 7 days of
-              leave now, or wait until you are ready.
+              Your paid leave window is now open. Apply for 2, 5, or 7 days of leave (starts the
+              next day), or wait until you are ready.
             </p>
           </div>
 
@@ -393,7 +393,7 @@ export function LeaveEligibilityPromptModal({
 }
 
 /**
- * 45-Day Leave Application Modal (eligible every 45 in-game days, with 2 / 5 / 7 day periods).
+ * 60-Day Leave Application Modal (eligible 60 in-game days post-onboarding, with 2 / 5 / 7 day periods).
  */
 export function LeaveApplicationModal({
   currentDay,
@@ -427,7 +427,7 @@ export function LeaveApplicationModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="45-Day Leave Application"
+      aria-label="60-Day Leave Application"
       className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-sm animate-in fade-in duration-200"
     >
       <div className="w-full max-w-md rounded-2xl bg-surface text-foreground border border-outline-variant/60 shadow-elevation-5 overflow-hidden">
@@ -441,7 +441,7 @@ export function LeaveApplicationModal({
                 Leave Application
               </h2>
               <p className="text-[11px] text-surface-foreground/65 font-body">
-                Available every 45 game days · Day {currentDay}
+                Eligible every 60 days post-onboarding · Starts next day
               </p>
             </div>
           </div>

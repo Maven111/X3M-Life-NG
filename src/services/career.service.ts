@@ -1,5 +1,6 @@
 import { prisma } from '@/lib/prisma';
 import { invalidatePlayerCache } from './player.service';
+import { BriefAssessmentService } from './brief-assessment.service';
 import {
   CareerEventType,
   SalaryNegotiationContext,
@@ -22,6 +23,15 @@ export interface PromotionEligibility {
     maxSalary: number;
     currency: string;
   } | null;
+  gradeBreakdown: {
+    briefsScore: number;
+    briefsWeight: number;
+    attendanceScore: number;
+    attendanceWeight: number;
+    engagementScore: number;
+    engagementWeight: number;
+    compositeScore: number;
+  };
   requirements: {
     performanceScore: { current: number; required: number; met: boolean };
     tenureGameDays: { current: number; required: number; met: boolean };
@@ -33,28 +43,34 @@ export interface PromotionEligibility {
 
 const REQUIRED_PROMOTION_AGGREGATE_SCORE = 90;
 const REQUIRED_PROMOTION_ATTENDANCE_PERCENT = 75;
+const PROMOTION_WEIGHT_BRIEFS = 0.6;
+const PROMOTION_WEIGHT_ATTENDANCE = 0.25;
+const PROMOTION_WEIGHT_ENGAGEMENT = 0.15;
+
+const MINIMUM_PROMOTION_TENURE_DAYS = 45;
 
 const DEFAULT_PHASE1_THRESHOLDS: Record<number, Phase1PromotionCriteria> = {
-  2: { minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE, minTenureGameDays: 7 },
-  3: { minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE, minTenureGameDays: 12 },
-  4: { minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE, minTenureGameDays: 18 },
-  5: { minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE, minTenureGameDays: 25 },
-  6: { minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE, minTenureGameDays: 35 },
-  7: { minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE, minTenureGameDays: 45 },
+  2: { minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE, minTenureGameDays: MINIMUM_PROMOTION_TENURE_DAYS },
+  3: { minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE, minTenureGameDays: MINIMUM_PROMOTION_TENURE_DAYS },
+  4: { minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE, minTenureGameDays: MINIMUM_PROMOTION_TENURE_DAYS },
+  5: { minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE, minTenureGameDays: MINIMUM_PROMOTION_TENURE_DAYS },
+  6: { minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE, minTenureGameDays: MINIMUM_PROMOTION_TENURE_DAYS },
+  7: { minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE, minTenureGameDays: MINIMUM_PROMOTION_TENURE_DAYS },
   8: { minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE, minTenureGameDays: 60 }
 };
 
 function parseCriteria(raw: unknown, nextLevel: number): Phase1PromotionCriteria {
   const fallback = DEFAULT_PHASE1_THRESHOLDS[nextLevel] ?? {
     minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE,
-    minTenureGameDays: 14
+    minTenureGameDays: MINIMUM_PROMOTION_TENURE_DAYS
   };
   if (!raw || typeof raw !== 'object') return fallback;
   const obj = raw as Record<string, unknown>;
+  const rawTenure =
+    typeof obj.minTenureGameDays === 'number' ? obj.minTenureGameDays : fallback.minTenureGameDays;
   return {
     minPerformanceScore: REQUIRED_PROMOTION_AGGREGATE_SCORE,
-    minTenureGameDays:
-      typeof obj.minTenureGameDays === 'number' ? obj.minTenureGameDays : fallback.minTenureGameDays
+    minTenureGameDays: Math.max(MINIMUM_PROMOTION_TENURE_DAYS, rawTenure)
   };
 }
 
@@ -94,7 +110,8 @@ export class CareerService {
     employeeId: string,
     currentGameDay: number,
     mandatoryBriefsOverride?: { completed: number; required: number },
-    attendancePercentOverride?: number
+    attendancePercentOverride?: number,
+    engagementScoreOverride?: number
   ): Promise<PromotionEligibility> {
     const employee = await prisma.employee.findUnique({
       where: { id: employeeId },
@@ -124,6 +141,30 @@ export class CareerService {
       include: { salaryBand: true }
     });
 
+    const briefsScore = Math.max(0, Math.min(100, Math.round(employee.performanceScore)));
+    const attendanceScore =
+      typeof attendancePercentOverride === 'number'
+        ? Math.max(0, Math.min(100, Math.round(attendancePercentOverride)))
+        : 100;
+    const engagementScore =
+      typeof engagementScoreOverride === 'number'
+        ? Math.max(0, Math.min(100, Math.round(engagementScoreOverride)))
+        : 100;
+    const compositeScore = Math.round(
+      briefsScore * PROMOTION_WEIGHT_BRIEFS +
+        attendanceScore * PROMOTION_WEIGHT_ATTENDANCE +
+        engagementScore * PROMOTION_WEIGHT_ENGAGEMENT
+    );
+    const gradeBreakdown = {
+      briefsScore,
+      briefsWeight: 60,
+      attendanceScore,
+      attendanceWeight: 25,
+      engagementScore,
+      engagementWeight: 15,
+      compositeScore
+    };
+
     if (!nextRole) {
       return {
         isEligible: false,
@@ -132,38 +173,42 @@ export class CareerService {
         nextGradeLevel: null,
         nextRoleTitle: null,
         nextSalaryBand: null,
+        gradeBreakdown,
         requirements: {
-          performanceScore: { current: Math.round(employee.performanceScore), required: 0, met: true },
+          performanceScore: { current: compositeScore, required: 0, met: true },
           tenureGameDays: { current: Math.max(0, currentGameDay - employee.hiredGameDay), required: 0, met: true },
           mandatoryBriefs: { completed: 0, required: 0, met: true },
-          attendance: { current: 100, required: REQUIRED_PROMOTION_ATTENDANCE_PERCENT, met: true }
+          attendance: { current: attendanceScore, required: REQUIRED_PROMOTION_ATTENDANCE_PERCENT, met: true }
         },
         summary: 'Maximum career level achieved in this track.'
       };
     }
 
     const criteria = parseCriteria(employee.jobRole.promotionCriteria, nextRole.level);
-    const currentPerformance = Math.round(employee.performanceScore);
+    const currentPerformance = compositeScore;
     const currentTenureGameDays = Math.max(0, currentGameDay - employee.hiredGameDay);
 
     const perfMet = currentPerformance >= criteria.minPerformanceScore;
     const tenureMet = currentTenureGameDays >= criteria.minTenureGameDays;
-    const mandatoryBriefs = mandatoryBriefsOverride
+    const resolvedMandatory =
+      mandatoryBriefsOverride ??
+      (await BriefAssessmentService.getMandatoryBriefsGate(employee.id));
+    const mandatoryBriefs = resolvedMandatory
       ? {
-          completed: mandatoryBriefsOverride.completed,
-          required: mandatoryBriefsOverride.required,
-          met: mandatoryBriefsOverride.completed >= mandatoryBriefsOverride.required
+          completed: resolvedMandatory.completed,
+          required: resolvedMandatory.required,
+          met: resolvedMandatory.completed >= resolvedMandatory.required
         }
       : { completed: 0, required: 0, met: true };
     const attendance =
       typeof attendancePercentOverride === 'number'
         ? {
-            current: Math.max(0, Math.min(100, Math.round(attendancePercentOverride))),
+            current: attendanceScore,
             required: REQUIRED_PROMOTION_ATTENDANCE_PERCENT,
-            met: attendancePercentOverride >= REQUIRED_PROMOTION_ATTENDANCE_PERCENT
+            met: attendanceScore >= REQUIRED_PROMOTION_ATTENDANCE_PERCENT
           }
         : {
-            current: 0,
+            current: attendanceScore,
             required: REQUIRED_PROMOTION_ATTENDANCE_PERCENT,
             met: true
           };
@@ -171,7 +216,9 @@ export class CareerService {
 
     const unmetReasons: string[] = [];
     if (!perfMet) {
-      unmetReasons.push(`aggregate score must reach ${criteria.minPerformanceScore}%–100%`);
+      unmetReasons.push(
+        `composite promotion grade (${compositeScore}%) must reach ${criteria.minPerformanceScore}% (Briefs 60%, Attendance 25%, Office Engagement 15%)`
+      );
     }
     if (!mandatoryBriefs.met) {
       unmetReasons.push('all mandatory briefs for this level must be completed');
@@ -194,6 +241,7 @@ export class CareerService {
         maxSalary: nextRole.salaryBand.maxSalary,
         currency: nextRole.salaryBand.currency
       },
+      gradeBreakdown,
       requirements: {
         performanceScore: {
           current: currentPerformance,

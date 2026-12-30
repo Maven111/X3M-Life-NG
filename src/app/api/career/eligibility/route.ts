@@ -3,12 +3,17 @@ import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { PlayerService } from '@/services/player.service';
 import { GameClockService } from '@/services/clock.service';
 import { CareerService } from '@/services/career.service';
+import {
+  computeAttendancePercent,
+  getEmployeeHrState
+} from '@/services/hr-state.service';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * GET /api/career/eligibility
- * Evaluates the authenticated player's promotion eligibility using the server-authoritative game clock.
+ * Evaluates the authenticated player's promotion eligibility using server-authoritative
+ * clock, brief completion, attendance, and office engagement state.
  */
 export async function GET() {
   try {
@@ -27,8 +32,24 @@ export async function GET() {
       return NextResponse.json({ error: 'Employee record not found. Complete onboarding first.' }, { status: 400 });
     }
 
-    const { clock } = await GameClockService.syncPlayerClock(player.id);
-    const eligibility = await CareerService.evaluatePromotionEligibility(employee.id, clock.currentDay);
+    const [{ clock }, hrState] = await Promise.all([
+      GameClockService.syncPlayerClock(player.id),
+      getEmployeeHrState(employee.id)
+    ]);
+
+    const attendancePercent = computeAttendancePercent(
+      hrState.attendanceRecords,
+      clock.currentDay,
+      employee.hiredGameDay
+    );
+
+    const eligibility = await CareerService.evaluatePromotionEligibility(
+      employee.id,
+      clock.currentDay,
+      undefined,
+      attendancePercent,
+      hrState.officeEngagementScore
+    );
 
     return NextResponse.json({ eligibility, currentGameDay: clock.currentDay });
   } catch (err) {

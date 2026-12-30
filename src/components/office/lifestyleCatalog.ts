@@ -1,9 +1,25 @@
 export type LifestyleCategory = 'gadgets' | 'fashion' | 'vehicles';
 
+export type LifestyleEquipSlot =
+  | 'shirt'
+  | 'pants'
+  | 'footwear'
+  | 'watch'
+  | 'ring'
+  | 'laptop'
+  | 'phone'
+  | 'mouse'
+  | 'stand'
+  | 'headset'
+  | 'vehicle';
+
+export type EquippedLifestyleState = Partial<Record<LifestyleEquipSlot, string>>;
+
 export interface LifestyleItem {
   id: string;
   name: string;
   category: LifestyleCategory;
+  slot: LifestyleEquipSlot;
   price: number;
   minLevel: number;
   minGradeLabel: string;
@@ -48,6 +64,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'gadget_wireless_mouse',
     name: 'Wireless Mouse',
     category: 'gadgets',
+    slot: 'mouse',
     price: 45_000,
     minLevel: 2,
     minGradeLabel: 'Graduate Trainee',
@@ -58,6 +75,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'gadget_laptop_stand',
     name: 'Laptop Stand',
     category: 'gadgets',
+    slot: 'stand',
     price: 65_000,
     minLevel: 2,
     minGradeLabel: 'Graduate Trainee',
@@ -68,6 +86,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'gadget_headset',
     name: 'Noise-Canceling Headset',
     category: 'gadgets',
+    slot: 'headset',
     price: 180_000,
     minLevel: 3,
     minGradeLabel: 'Assistant Manager',
@@ -78,6 +97,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'gadget_hp_laptop',
     name: 'HP Laptop',
     category: 'gadgets',
+    slot: 'laptop',
     price: 950_000,
     minLevel: 3,
     minGradeLabel: 'Assistant Manager',
@@ -88,6 +108,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'gadget_smartphone',
     name: 'Flagship Phone',
     category: 'gadgets',
+    slot: 'phone',
     price: 1_450_000,
     minLevel: 4,
     minGradeLabel: 'Deputy Manager',
@@ -98,6 +119,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'gadget_dell_laptop',
     name: 'Dell Laptop',
     category: 'gadgets',
+    slot: 'laptop',
     price: 1_650_000,
     minLevel: 4,
     minGradeLabel: 'Deputy Manager',
@@ -108,6 +130,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'gadget_mac_laptop',
     name: 'MacBook Pro',
     category: 'gadgets',
+    slot: 'laptop',
     price: 3_800_000,
     minLevel: 5,
     minGradeLabel: 'Senior Manager',
@@ -120,6 +143,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'fashion_henley_shirt',
     name: 'Henley Shirt',
     category: 'fashion',
+    slot: 'shirt',
     price: 55_000,
     minLevel: 2,
     minGradeLabel: 'Graduate Trainee',
@@ -130,6 +154,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'fashion_baggy_pants',
     name: 'Baggy Pants',
     category: 'fashion',
+    slot: 'pants',
     price: 75_000,
     minLevel: 2,
     minGradeLabel: 'Graduate Trainee',
@@ -140,6 +165,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'fashion_sneakers',
     name: 'Sneakers',
     category: 'fashion',
+    slot: 'footwear',
     price: 160_000,
     minLevel: 2,
     minGradeLabel: 'Graduate Trainee',
@@ -150,6 +176,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'fashion_shoes',
     name: 'Leather Shoes',
     category: 'fashion',
+    slot: 'footwear',
     price: 240_000,
     minLevel: 3,
     minGradeLabel: 'Assistant Manager',
@@ -160,6 +187,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'fashion_rings',
     name: 'Statement Rings',
     category: 'fashion',
+    slot: 'ring',
     price: 420_000,
     minLevel: 4,
     minGradeLabel: 'Deputy Manager',
@@ -170,6 +198,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'fashion_wristwatch',
     name: 'Luxury Wrist Watch',
     category: 'fashion',
+    slot: 'watch',
     price: 1_900_000,
     minLevel: 5,
     minGradeLabel: 'Senior Manager',
@@ -182,6 +211,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'vehicle_suv',
     name: 'Executive SUV',
     category: 'vehicles',
+    slot: 'vehicle',
     price: 28_000_000,
     minLevel: 7,
     minGradeLabel: 'Deputy Director',
@@ -192,6 +222,7 @@ export const LIFESTYLE_CATALOG: LifestyleItem[] = [
     id: 'vehicle_benz',
     name: 'Mercedes-Benz',
     category: 'vehicles',
+    slot: 'vehicle',
     price: 65_000_000,
     minLevel: 8,
     minGradeLabel: 'Director',
@@ -221,4 +252,23 @@ export function resolvePlayerGradeLevel(
 
 export function formatNaira(amount: number): string {
   return `₦${Math.max(0, Math.round(amount)).toLocaleString()}`;
+}
+
+export function getEquipActionLabel(
+  item: LifestyleItem,
+  isEquipped: boolean
+): string {
+  if (item.category === 'fashion') {
+    return isEquipped ? 'Wearing · Remove' : 'Wear Item';
+  }
+  if (item.category === 'vehicles') {
+    return isEquipped ? 'Parked · Recall' : 'Park at Office';
+  }
+  return isEquipped ? 'In Use · Remove' : 'Use Tool';
+}
+
+export function getEquippedBadgeLabel(item: LifestyleItem): string {
+  if (item.category === 'fashion') return 'Wearing';
+  if (item.category === 'vehicles') return 'Parked';
+  return 'In Use';
 }

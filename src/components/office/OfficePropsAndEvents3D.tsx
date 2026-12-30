@@ -454,6 +454,13 @@ export function SteveBabaekoWalkbyNPC({
     () => (active ? buildObstacleFreeWalkbyPath(anchorPos, 3.0) : []),
     [active, anchorPos]
   );
+  const totalPathLength = useMemo(() => {
+    let total = 0;
+    for (let i = 1; i < walkPath.length; i++) {
+      total += walkPath[i].distanceTo(walkPath[i - 1]);
+    }
+    return Math.max(1, total);
+  }, [walkPath]);
 
   useEffect(() => {
     if (active) {
@@ -464,7 +471,9 @@ export function SteveBabaekoWalkbyNPC({
   useFrame((_, delta) => {
     if (!active || !groupRef.current || walkPath.length < 2) return;
     const dt = Math.min(delta, 0.05);
-    progressRef.current = Math.min(1, progressRef.current + dt * 0.105);
+    // Natural, unhurried executive walking pace (~0.95 m/s) independent of path length
+    const CEO_WALK_SPEED = 0.95;
+    progressRef.current = Math.min(1, progressRef.current + (dt * CEO_WALK_SPEED) / totalPathLength);
     const p = progressRef.current;
 
     const { pos, yaw } = samplePolyline(walkPath, p);
@@ -472,9 +481,10 @@ export function SteveBabaekoWalkbyNPC({
     let diff = yaw - groupRef.current.rotation.y;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
-    groupRef.current.rotation.y += diff * Math.min(1, dt * 10);
+    groupRef.current.rotation.y += diff * Math.min(1, dt * 6);
 
-    const stride = Math.sin(p * Math.PI * 16) * 0.26;
+    const distanceWalked = p * totalPathLength;
+    const stride = p < 1 ? Math.sin(distanceWalked * 3.1) * 0.22 : 0;
     if (legLRef.current) legLRef.current.rotation.x = stride;
     if (legRRef.current) legRRef.current.rotation.x = -stride;
   });
