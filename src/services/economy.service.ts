@@ -36,9 +36,11 @@ export function computeResaleValueSnapshot(item: {
 export class EconomyService {
   /**
    * Ensure a player has a 1:1 Wallet record (safe lazy-provisioning for existing players).
+   * Accepts an optional transaction client so callers can compose this atomically.
    */
-  public static async ensureWallet(playerId: string) {
-    return await prisma.wallet.upsert({
+  public static async ensureWallet(playerId: string, txClient?: Prisma.TransactionClient) {
+    const db = txClient ?? prisma;
+    return await db.wallet.upsert({
       where: { playerId },
       update: {},
       create: {
@@ -136,7 +138,7 @@ export class EconomyService {
       prisma.transaction.findMany({
         where: { walletId: wallet.id },
         orderBy: { createdAt: 'desc' },
-        take: 30
+        take: 50
       }),
       prisma.inventoryItem.findMany({
         where: { walletId: wallet.id, status: InventoryStatus.OWNED },
@@ -150,6 +152,13 @@ export class EconomyService {
       0
     );
 
+    const equipped: Record<string, string> = {};
+    for (const entry of inventoryItems) {
+      if (entry.isEquipped && entry.item.modelAssetKey) {
+        equipped[entry.item.modelAssetKey] = entry.item.slug;
+      }
+    }
+
     return {
       wallet: {
         id: wallet.id,
@@ -159,7 +168,9 @@ export class EconomyService {
         assetValue: assetResaleTotal
       },
       transactions,
-      inventoryItems
+      inventoryItems,
+      ownedSlugs: inventoryItems.map((entry) => entry.item.slug),
+      equipped
     };
   }
 
@@ -205,14 +216,19 @@ export class EconomyService {
   }
 
   /**
-   * Purchase a Marketplace item atomically with level/funds/uniqueness validation.
+   * Purchase a Marketplace item atomically (by UUID or catalog slug) with level/funds/uniqueness validation.
    */
-  public static async purchaseMarketplaceItem(playerId: string, itemId: string) {
+  public static async purchaseMarketplaceItem(
+    playerId: string,
+    identifier: { itemId?: string; slug?: string }
+  ) {
     const wallet = await EconomyService.ensureWallet(playerId);
 
     return await prisma.$transaction(async (tx) => {
       const [item, employee] = await Promise.all([
-        tx.marketplaceItem.findUnique({ where: { id: itemId } }),
+        identifier.itemId
+          ? tx.marketplaceItem.findUnique({ where: { id: identifier.itemId } })
+          : tx.marketplaceItem.findUnique({ where: { slug: identifier.slug || '' } }),
         tx.employee.findFirst({
           where: { playerId, isCurrent: true },
           include: { jobRole: true }
@@ -271,6 +287,68 @@ export class EconomyService {
         newBalance: debitResult.newBalance,
         inventoryItem: inventoryRecord,
         transaction: debitResult.transaction
+      };
+    });
+  }
+
+  /**
+   * Toggle equip state on an owned inventory item (by slug) and enforce one equipped item per slot.
+   */
+  public static async toggleEquipInventoryItem(playerId: string, slug: string) {
+    const wallet = await EconomyService.ensureWallet(playerId);
+
+    return await prisma.$transaction(async (tx) => {
+      const owned = await tx.inventoryItem.findFirst({
+        where: {
+          walletId: wallet.id,
+          status: InventoryStatus.OWNED,
+          item: { slug }
+        },
+        include: { item: true }
+      });
+
+      if (!owned) {
+        throw new Error('You do not own this item.');
+      }
+
+      const slot = owned.item.modelAssetKey;
+      const nextEquipped = !owned.isEquipped;
+
+      if (nextEquipped && slot) {
+        await tx.inventoryItem.updateMany({
+          where: {
+            walletId: wallet.id,
+            status: InventoryStatus.OWNED,
+            id: { not: owned.id },
+            item: { modelAssetKey: slot }
+          },
+          data: { isEquipped: false }
+        });
+      }
+
+      await tx.inventoryItem.update({
+        where: { id: owned.id },
+        data: { isEquipped: nextEquipped }
+      });
+
+      const allOwned = await tx.inventoryItem.findMany({
+        where: { walletId: wallet.id, status: InventoryStatus.OWNED, isEquipped: true },
+        include: { item: true }
+      });
+
+      const equipped: Record<string, string> = {};
+      for (const entry of allOwned) {
+        if (entry.item.modelAssetKey) {
+          equipped[entry.item.modelAssetKey] = entry.item.slug;
+        }
+      }
+
+      return {
+        success: true,
+        isEquipped: nextEquipped,
+        slug: owned.item.slug,
+        slot,
+        equipped
       };
     });
   }

@@ -818,7 +818,7 @@ export class PlayerService {
           update: {},
           create: {
             playerId: player.id,
-            accelerationMultiplier: 2.0
+            accelerationMultiplier: 1.5
           }
         });
 

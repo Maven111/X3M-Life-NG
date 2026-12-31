@@ -188,28 +188,28 @@ export function getActionsForContext(
       };
     case 'bu3':
       return {
-        title: 'BU3 · Digital & Motion',
+        title: 'BU3 · Social Team',
         actions: [
           {
             id: 'bu3_greet',
             label: 'Greet',
             duration: '10m',
             icon: 'greet',
-            reaction: 'BU3 Digital Lead: "Hey! Welcome to the motion & social corner."'
+            reaction: 'David (Social Team Lead): "Hey! Welcome to the Social Team corner."'
           },
           {
             id: 'bu3_brief',
-            label: 'Review Cut',
+            label: 'Social Calendar',
             duration: '20m',
             icon: 'brief',
-            reaction: 'BU3 Editor: "That 15s hook is crisp — locking render before 5 PM!"'
+            reaction: 'Social Team: "Locking our weekly reels and campaign posts before 5 PM!"'
           },
           {
             id: 'bu3_gist',
             label: 'Gist',
             duration: '15m',
             icon: 'gist',
-            reaction: 'BU3 Team: "Trending audio on Lagos TikTok is wild this week!"'
+            reaction: 'Social Team: "Trending audio on Lagos TikTok is wild this week!"'
           }
         ]
       };
@@ -420,13 +420,18 @@ export function FloatingObjectDock({
 export function FloatingSeatDock({
   isSeatedOrTyping,
   isFirstResumptionArrival,
+  hideGist = false,
   onAction
 }: {
   isSeatedOrTyping: boolean;
   isFirstResumptionArrival: boolean;
+  hideGist?: boolean;
   onAction: (action: DockActionItem) => void;
 }) {
   const data = getActionsForContext('my_desk', isSeatedOrTyping, isFirstResumptionArrival);
+  const actions = hideGist
+    ? data.actions.filter((act) => act.icon !== 'gist' && !/gist/i.test(act.id))
+    : data.actions;
 
   return (
     <div
@@ -441,7 +446,7 @@ export function FloatingSeatDock({
           </span>
         </div>
         <div className="flex items-center justify-center gap-2.5">
-          {data.actions.map((act) => (
+          {actions.map((act) => (
             <button
               key={act.id}
               type="button"

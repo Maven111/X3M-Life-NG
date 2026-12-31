@@ -13,10 +13,11 @@ export interface OfferLetterPayload {
 
 export interface QueryLetterPayload {
   kind: 'QUERY';
+  hrRecordId?: string;
   playerName: string;
   jobTitle: string;
   businessUnit: string;
-  category: 'BU_ALIGNMENT' | 'TGIT';
+  category: 'BU_ALIGNMENT' | 'TGIT' | 'ATTENDANCE' | 'BRIEF_DEADLINE';
   missedCount: number;
   penaltyTotal: number;
   issuedDate: string;
@@ -186,6 +187,27 @@ export class NotificationService {
         readAt: new Date()
       }
     });
+  }
+
+  /**
+   * Mark all unread notifications belonging to a player as read in one batch.
+   */
+  public static async markAllAsRead(playerId: string) {
+    const readAt = new Date();
+    const result = await prisma.notification.updateMany({
+      where: {
+        playerId,
+        isRead: false
+      },
+      data: {
+        isRead: true,
+        readAt
+      }
+    });
+    return {
+      updatedCount: result.count,
+      readAt
+    };
   }
 }
 
