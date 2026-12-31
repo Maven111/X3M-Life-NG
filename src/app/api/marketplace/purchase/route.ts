@@ -9,7 +9,8 @@ export const dynamic = 'force-dynamic';
 const PurchaseSchema = z
   .object({
     itemId: z.string().uuid('Invalid marketplace item ID').optional(),
-    slug: z.string().min(2).max(80).optional()
+    slug: z.string().min(2).max(80).optional(),
+    idempotencyKey: z.string().trim().min(8).max(64)
   })
   .refine((v) => Boolean(v.itemId || v.slug), {
     message: 'Either itemId or slug is required.'
@@ -49,7 +50,9 @@ export async function POST(req: Request) {
       msg.includes('Insufficient funds') ||
       msg.includes('already own') ||
       msg.includes('Requires') ||
-      msg.includes('not found');
+      msg.includes('not found') ||
+      msg.includes('already being processed') ||
+      msg.includes('Invalid purchase');
 
     return NextResponse.json(
       { error: msg },

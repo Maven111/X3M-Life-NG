@@ -65,15 +65,12 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Title and message are required.' }, { status: 400 });
     }
 
-    const type =
-      body.type === 'HR_NOTICE' ? NotificationType.HR_NOTICE : NotificationType.SYSTEM;
-
     const notification = await NotificationService.createForPlayer({
       playerId: player.id,
-      type,
+      type: NotificationType.SYSTEM,
       title,
       message,
-      payload: body.payload ?? null
+      payload: null
     });
 
     return NextResponse.json({ success: true, notification }, { status: 201 });

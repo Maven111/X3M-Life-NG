@@ -11,6 +11,7 @@
 
 import { prisma } from '@/lib/prisma';
 import { EconomyService } from './economy.service';
+import { GameSettingsService } from './game-settings.service';
 
 export interface GameClockState {
   currentDay: number;
@@ -28,6 +29,18 @@ export interface GameClockState {
   formattedTime: string; // "09:30 AM"
   formattedDate: string; // "Day 12 (Monday)"
 }
+
+export interface GameClockContext {
+  clock: GameClockState;
+  clockRecord: {
+    id: string;
+    baselineRealTime: Date;
+    isPaused: boolean;
+    pausedAt: Date | null;
+  };
+}
+
+const GAME_TIMESTAMP_EPOCH_MS = Date.UTC(2000, 0, 1, 0, 0, 0);
 
 export const TIME_CONFIG = {
   // Active workday (8:00 AM - 5:30 PM = 570 game mins) runs at x1.5 acceleration (380 real mins = 6h 20m = 22,800s).
@@ -151,32 +164,144 @@ export class GameClockService {
   }
 
   /**
-   * Server-authoritative clock sync + idempotent Payday salary catch-up.
-   * Called on game load / periodic HUD heartbeat.
+   * Compute the authoritative clock context without triggering payroll side effects.
    */
-  public static async syncPlayerClock(playerId: string) {
-    const [clockRecord, employee] = await Promise.all([
-      GameClockService.ensureClockState(playerId),
-      prisma.employee.findFirst({
-        where: { playerId, isCurrent: true },
-        select: { id: true }
-      })
-    ]);
-
-    const now = new Date();
+  public static async getCurrentContext(
+    playerId: string,
+    now: Date = new Date()
+  ): Promise<GameClockContext> {
+    const clockRecord = await GameClockService.ensureClockState(playerId);
     const effectiveEnd =
       clockRecord.isPaused && clockRecord.pausedAt ? clockRecord.pausedAt : now;
     const realSecondsElapsed = Math.max(
       0,
       Math.floor((effectiveEnd.getTime() - clockRecord.baselineRealTime.getTime()) / 1000)
     );
+    const clock = GameClockService.calculateState(realSecondsElapsed, 1, 8, 0);
+    clock.isPaused = clockRecord.isPaused;
+    clock.accelerationMultiplier = TIME_CONFIG.TIME_SCALE_RATIO;
+    return {
+      clock,
+      clockRecord: {
+        id: clockRecord.id,
+        baselineRealTime: clockRecord.baselineRealTime,
+        isPaused: clockRecord.isPaused,
+        pausedAt: clockRecord.pausedAt
+      }
+    };
+  }
 
-    const state = GameClockService.calculateState(realSecondsElapsed, 1, 8, 0);
-    state.isPaused = clockRecord.isPaused;
-    state.accelerationMultiplier = TIME_CONFIG.TIME_SCALE_RATIO;
+  /**
+   * Convert a clock state to absolute game minutes since Day 1 00:00.
+   */
+  public static toGameMinutes(clock: Pick<GameClockState, 'currentDay' | 'currentHour' | 'currentMinute'>): number {
+    return (clock.currentDay - 1) * 1440 + clock.currentHour * 60 + clock.currentMinute;
+  }
+
+  /**
+   * Encode game-calendar minutes as a stable Date value for persistence.
+   * The encoded year starts at 2000 so it is distinguishable from legacy real-date deadlines.
+   */
+  public static encodeGameTimestamp(gameMinutes: number): Date {
+    return new Date(GAME_TIMESTAMP_EPOCH_MS + Math.floor(gameMinutes) * 60 * 1000);
+  }
+
+  public static decodeGameTimestamp(timestamp: Date): number {
+    return Math.floor((timestamp.getTime() - GAME_TIMESTAMP_EPOCH_MS) / 60000);
+  }
+
+  private static projectGameOffsetToRealTime(baselineRealTime: Date, offsetMinutes: number): Date {
+    const fullCycleGameMinutes = 1440;
+    const fullCycleRealSeconds =
+      TIME_CONFIG.WORKDAY_REAL_SECONDS + TIME_CONFIG.OVERNIGHT_REAL_SECONDS;
+    let remaining = Math.max(0, offsetMinutes);
+    const fullCycles = Math.floor(remaining / fullCycleGameMinutes);
+    remaining -= fullCycles * fullCycleGameMinutes;
+
+    let realSeconds = fullCycles * fullCycleRealSeconds;
+    if (remaining <= TIME_CONFIG.WORKDAY_GAME_MINUTES) {
+      realSeconds += remaining * (TIME_CONFIG.WORKDAY_REAL_SECONDS / TIME_CONFIG.WORKDAY_GAME_MINUTES);
+    } else {
+      realSeconds +=
+        TIME_CONFIG.WORKDAY_REAL_SECONDS +
+        (remaining - TIME_CONFIG.WORKDAY_GAME_MINUTES) *
+          (TIME_CONFIG.OVERNIGHT_REAL_SECONDS / TIME_CONFIG.OVERNIGHT_GAME_MINUTES);
+    }
+
+    return new Date(baselineRealTime.getTime() + Math.round(realSeconds * 1000));
+  }
+
+  /**
+   * Convert a duration in game minutes (from the current clock state) into the
+   * projected real deadline plus the authoritative game-calendar deadline.
+   */
+  public static computeDeadlineFromContext(
+    context: GameClockContext,
+    deadlineGameHours: number
+  ): { dueAt: Date; dueGameTimestamp: Date } {
+    const durationMinutes = Math.max(1, Math.round(deadlineGameHours * 60));
+    const currentGameMinutes = GameClockService.toGameMinutes(context.clock);
+    const currentOffsetMinutes =
+      currentGameMinutes -
+      (TIME_CONFIG.WORK_START_HOUR * 60 + TIME_CONFIG.WORK_START_MINUTE);
+    return {
+      dueAt: GameClockService.projectGameOffsetToRealTime(
+        context.clockRecord.baselineRealTime,
+        currentOffsetMinutes + durationMinutes
+      ),
+      dueGameTimestamp: GameClockService.encodeGameTimestamp(currentGameMinutes + durationMinutes)
+    };
+  }
+
+  public static async computeDeadline(
+    playerId: string,
+    deadlineGameHours: number,
+    now: Date = new Date()
+  ): Promise<{ dueAt: Date; dueGameTimestamp: Date; clock: GameClockState }> {
+    const context = await GameClockService.getCurrentContext(playerId, now);
+    return {
+      ...GameClockService.computeDeadlineFromContext(context, deadlineGameHours),
+      clock: context.clock
+    };
+  }
+
+  /**
+   * Returns true when the authoritative game deadline has passed.
+   * Legacy rows whose dueGameTimestamp was stored as a real timestamp fall back to dueAt.
+   */
+  public static isDeadlinePassed(
+    clock: GameClockState,
+    dueGameTimestamp: Date,
+    dueAt: Date,
+    now: Date = new Date()
+  ): boolean {
+    const isLegacyRealTimestamp = dueGameTimestamp.getUTCFullYear() >= 2024;
+    if (isLegacyRealTimestamp) {
+      return now.getTime() > dueAt.getTime();
+    }
+    return GameClockService.toGameMinutes(clock) >= GameClockService.decodeGameTimestamp(dueGameTimestamp);
+  }
+
+  /**
+   * Server-authoritative clock sync + idempotent Payday salary catch-up.
+   * Called on game load / periodic HUD heartbeat.
+   */
+  public static async syncPlayerClock(playerId: string) {
+    const [context, employee, settings] = await Promise.all([
+      GameClockService.getCurrentContext(playerId),
+      prisma.employee.findFirst({
+        where: { playerId, isCurrent: true },
+        select: { id: true }
+      }),
+      GameSettingsService.getAll()
+    ]);
+    const { clock: state, clockRecord } = context;
+    state.accelerationMultiplier = settings.workHours.accelerationMultiplier;
+    state.isPayday = state.dayOfMonth === settings.payrollCycle.paydayDayOfMonth;
+    const now = new Date();
 
     const completedPaydays =
-      state.dayOfMonth >= TIME_CONFIG.PAYDAY_DAY_OF_MONTH
+      state.dayOfMonth >= settings.payrollCycle.paydayDayOfMonth
         ? state.currentMonth
         : state.currentMonth - 1;
 

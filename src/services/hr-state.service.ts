@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { invalidatePlayerCache } from './player.service';
 
@@ -26,6 +27,7 @@ export interface EmployeeHrStateDTO {
   lastLeaveCycle: number;
   deferredLeaveCycle: number;
   activeLeave: ActiveLeaveDTO | null;
+  progressionState?: Record<string, unknown>;
 }
 
 export const DEFAULT_HR_STATE: EmployeeHrStateDTO = {
@@ -33,7 +35,8 @@ export const DEFAULT_HR_STATE: EmployeeHrStateDTO = {
   officeEngagementScore: 75,
   lastLeaveCycle: 0,
   deferredLeaveCycle: 0,
-  activeLeave: null
+  activeLeave: null,
+  progressionState: {}
 };
 
 export function normalizeHrState(raw: unknown): EmployeeHrStateDTO {
@@ -80,7 +83,11 @@ export function normalizeHrState(raw: unknown): EmployeeHrStateDTO {
     officeEngagementScore: eng,
     lastLeaveCycle,
     deferredLeaveCycle,
-    activeLeave
+    activeLeave,
+    progressionState:
+      obj.progressionState && typeof obj.progressionState === 'object' && !Array.isArray(obj.progressionState)
+        ? (obj.progressionState as Record<string, unknown>)
+        : {}
   };
 }
 
@@ -124,4 +131,45 @@ export async function saveEmployeeHrState(
   `;
   invalidatePlayerCache(supabaseAuthId);
   return normalized;
+}
+
+/**
+ * Transaction-scoped HR state helpers used to keep economy and HR mutations atomic.
+ */
+export async function getEmployeeHrStateForUpdate(
+  tx: Prisma.TransactionClient,
+  employeeId: string
+): Promise<EmployeeHrStateDTO> {
+  const rows = await tx.$queryRaw<Array<{ hr_state: unknown }>>`
+    SELECT hr_state FROM employees WHERE id = ${employeeId}::uuid FOR UPDATE
+  `;
+  return normalizeHrState(rows[0]?.hr_state);
+}
+
+export async function saveEmployeeHrStateInTx(
+  tx: Prisma.TransactionClient,
+  employeeId: string,
+  state: EmployeeHrStateDTO
+): Promise<EmployeeHrStateDTO> {
+  const normalized = normalizeHrState(state);
+  await tx.$executeRaw`
+    UPDATE employees
+    SET hr_state = ${JSON.stringify(normalized)}::jsonb,
+        updated_at = NOW()
+    WHERE id = ${employeeId}::uuid
+  `;
+  return normalized;
+}
+
+export async function adjustEmployeeEngagementInTx(
+  tx: Prisma.TransactionClient,
+  employeeId: string,
+  delta: number
+): Promise<EmployeeHrStateDTO> {
+  const state = await getEmployeeHrStateForUpdate(tx, employeeId);
+  state.officeEngagementScore = Math.max(
+    0,
+    Math.min(100, Math.round(state.officeEngagementScore + delta))
+  );
+  return saveEmployeeHrStateInTx(tx, employeeId, state);
 }
