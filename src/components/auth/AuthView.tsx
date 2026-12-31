@@ -6,7 +6,6 @@ import { useRouter } from 'next/navigation';
 import { Eye, EyeOff } from 'lucide-react';
 import { Card, Button, Alert, BrandLogo } from '@/components/ui';
 import { PulsatingXBackground } from '@/components/ui/PulsatingXBackground';
-import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 
 export type AuthMode = 'register' | 'login';
 
@@ -34,8 +33,6 @@ export function AuthView({ initialMode = 'register', initialError = null }: Auth
   const [showPassword, setShowPassword] = useState(false);
 
   const [loading, setLoading] = useState(false);
-  const [resending, setResending] = useState(false);
-  const [awaitingEmailConfirm, setAwaitingEmailConfirm] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(initialError);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -44,7 +41,6 @@ export function AuthView({ initialMode = 'register', initialError = null }: Auth
     setShowPassword(false);
     setErrorMsg(null);
     setSuccessMsg(null);
-    setAwaitingEmailConfirm(null);
     if (typeof window !== 'undefined') {
       const url = new URL(window.location.href);
       url.searchParams.set('mode', nextMode);
@@ -110,94 +106,34 @@ export function AuthView({ initialMode = 'register', initialError = null }: Auth
 
     setLoading(true);
     try {
-      // 1. Server-authoritative username availability check before creating auth account
-      const checkRes = await fetch(
-        `/api/auth/check-username?username=${encodeURIComponent(normalizedUsername)}`
-      );
-      const checkData = await checkRes.json();
-      if (!checkRes.ok || !checkData.available) {
-        setErrorMsg(checkData.reason || 'That username is not available. Please choose another.');
-        return;
-      }
-
-      // 2. Register with Supabase Auth, storing Name + First Name + Username in user metadata
-      const firstName = trimmedName.split(/\s+/)[0] || normalizedUsername;
-      const supabase = createBrowserSupabaseClient();
-      const { data, error } = await supabase.auth.signUp({
-        email: email.trim(),
-        password,
-        options: {
-          emailRedirectTo: `${window.location.origin}/auth/callback`,
-          data: {
-            full_name: trimmedName,
-            first_name: firstName,
-            username: normalizedUsername
-          }
-        }
+      // Soft-gated registration: creates an immediately active account, sets HTTP-only session cookies,
+      // provisions the Player record, and sends the user straight to onboarding without an inbox wait.
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fullName: trimmedName,
+          username: normalizedUsername,
+          email: email.trim(),
+          password
+        })
       });
+      const data = await res.json();
 
-      if (error) {
-        setErrorMsg(error.message);
+      if (!res.ok) {
+        setErrorMsg(data.error || 'Unable to complete registration. Please try again.');
         return;
       }
 
-      // Supabase returns empty identities without error when re-signing up an already-registered confirmed email
-      if (Array.isArray(data.user?.identities) && data.user.identities.length === 0) {
-        setErrorMsg(
-          'An account with this email already exists. Please use Clock In with your original password, or click Forgot password? to reset it.'
-        );
-        return;
-      }
-
-      // 3. If Supabase returned an active session immediately, persist Player row right away
-      if (data.session) {
-        const meRes = await fetch('/api/player/me');
-        if (!meRes.ok) {
-          setErrorMsg('Account created, but failed to initialise player record. Please clock in.');
-          return;
-        }
-        setSuccessMsg('Account created! Taking you to character & career onboarding...');
-        router.push('/onboarding');
-        router.refresh();
-        return;
-      }
-
-      // 4. Email confirmation required by Supabase Auth settings
-      setAwaitingEmailConfirm(email.trim());
-      setSuccessMsg(
-        'Registration successful! Confirm your email address from your inbox, then clock in to complete onboarding.'
-      );
+      setSuccessMsg('Account created! Taking you straight to character & career onboarding...');
+      router.push(data.redirectTo || '/onboarding');
+      router.refresh();
     } catch (err: unknown) {
       setErrorMsg(
         err instanceof Error ? err.message : 'An unexpected error occurred during registration.'
       );
     } finally {
       setLoading(false);
-    }
-  };
-
-  const handleResendConfirmation = async () => {
-    if (!awaitingEmailConfirm) return;
-    setResending(true);
-    setErrorMsg(null);
-    try {
-      const supabase = createBrowserSupabaseClient();
-      const { error } = await supabase.auth.resend({
-        type: 'signup',
-        email: awaitingEmailConfirm,
-        options: {
-          emailRedirectTo: `${window.location.origin}/auth/callback`
-        }
-      });
-      if (error) {
-        setErrorMsg(error.message);
-        return;
-      }
-      setSuccessMsg('A fresh confirmation email has been sent. Please check your inbox.');
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to resend confirmation email.');
-    } finally {
-      setResending(false);
     }
   };
 
@@ -276,39 +212,7 @@ export function AuthView({ initialMode = 'register', initialError = null }: Auth
           </div>
         )}
 
-        {/* Email Confirmation State (Post-Registration) */}
-        {isRegister && awaitingEmailConfirm ? (
-          <div className="space-y-4">
-            <div className="flex flex-col gap-3 pt-1">
-              <Button
-                type="button"
-                onClick={() => switchMode('login')}
-                className="w-full shadow-elevation-2 py-3"
-              >
-                Go to Clock In
-              </Button>
-              <Button
-                type="button"
-                variant="tonal"
-                disabled={resending}
-                onClick={handleResendConfirmation}
-                className="w-full py-3"
-              >
-                {resending ? 'Resending Email...' : 'Resend Confirmation Email'}
-              </Button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAwaitingEmailConfirm(null);
-                  setSuccessMsg(null);
-                }}
-                className="text-xs text-surface-foreground/60 hover:text-foreground transition-colors cursor-pointer"
-              >
-                Register with a different email address
-              </button>
-            </div>
-          </div>
-        ) : isRegister ? (
+        {isRegister ? (
           /* REGISTRATION FORM (First Tab: Name, Username, Email, Password — No Confirm Password) */
           <form onSubmit={handleRegister} className="space-y-4">
             <div>

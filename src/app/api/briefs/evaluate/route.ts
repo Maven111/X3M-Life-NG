@@ -3,9 +3,11 @@ import { z } from 'zod';
 import { evaluateBriefSubmission } from '@/lib/ai/gemini';
 
 const SubmitBriefSchema = z.object({
+  briefVersionId: z.string().min(1).optional().nullable(),
   briefTitle: z.string().min(3),
   briefDescription: z.string().min(5),
   careerTrack: z.string(),
+  careerTrackId: z.string().min(1).optional().nullable(),
   rubric: z.record(z.string(), z.unknown()),
   submissionContent: z.string().min(10)
 });

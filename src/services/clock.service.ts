@@ -3,8 +3,9 @@
  *
  * Requirements:
  * - Server-authoritative time progression.
- * - Time scale: 1 real minute = 2 game minutes (ratio 2.0).
- * - Work hours: Mon-Fri 09:00 - 18:00.
+ * - Workday time acceleration: x1.5 (1 real minute = 1.5 in-game minutes; 570 game mins = 380 real mins / 6h 20m).
+ * - Out-of-work overnight time (5:30 PM to 8:00 AM = 870 game mins) compressed to 45 real mins.
+ * - Work hours: Mon-Fri 08:00 - 17:30 (8:00 AM - 5:30 PM).
  * - Payday: 25th day of every game month.
  */
 
@@ -29,10 +30,18 @@ export interface GameClockState {
 }
 
 export const TIME_CONFIG = {
-  // 1 real second = 2 game seconds => 1 real min = 2 game mins (60s * 2 = 120s)
-  TIME_SCALE_RATIO: 2.0,
-  WORK_START_HOUR: 9, // 09:00 AM
-  WORK_END_HOUR: 18,  // 06:00 PM
+  // Active workday (8:00 AM - 5:30 PM = 570 game mins) runs at x1.5 acceleration (380 real mins = 6h 20m = 22,800s).
+  // Overnight after-hours (5:30 PM - 8:00 AM = 870 game mins) compresses into 45 real mins (2,700s).
+  // Full 24h game day cycle = 7h 05m real time (425 real mins).
+  TIME_SCALE_RATIO: 1.5,
+  WORK_START_HOUR: 8, // 08:00 AM (480 mins)
+  WORK_START_MINUTE: 0,
+  WORK_END_HOUR: 17, // 05:30 PM (1050 mins)
+  WORK_END_MINUTE: 30,
+  WORKDAY_GAME_MINUTES: 570, // 8:00 AM -> 5:30 PM
+  OVERNIGHT_GAME_MINUTES: 870, // 5:30 PM -> 8:00 AM next day
+  WORKDAY_REAL_SECONDS: 380 * 60, // 6h 20m real time at 1.5x speed (22,800s)
+  OVERNIGHT_REAL_SECONDS: 45 * 60, // 45 real minutes (2,700s)
   PAYDAY_DAY_OF_MONTH: 25,
   DAYS_PER_MONTH: 30,
   DAYS_OF_WEEK: [
@@ -58,18 +67,43 @@ export class GameClockService {
   public static calculateState(
     realSecondsElapsed: number,
     startingDay: number = 1,
-    startingHour: number = 9,
+    startingHour: number = 8,
     startingMinute: number = 0
   ): GameClockState {
-    const totalGameSeconds = realSecondsElapsed * TIME_CONFIG.TIME_SCALE_RATIO;
-    const additionalMinutes = Math.floor(totalGameSeconds / 60);
+    const workStartMinutes = TIME_CONFIG.WORK_START_HOUR * 60 + TIME_CONFIG.WORK_START_MINUTE; // 480 (8:00 AM)
+    const workEndMinutes = TIME_CONFIG.WORK_END_HOUR * 60 + TIME_CONFIG.WORK_END_MINUTE; // 1050 (5:30 PM)
+    const fullCycleRealSeconds =
+      TIME_CONFIG.WORKDAY_REAL_SECONDS + TIME_CONFIG.OVERNIGHT_REAL_SECONDS; // 330 real mins = 1 full game day
 
-    const initialTotalMinutes = (startingDay - 1) * 1440 + startingHour * 60 + startingMinute;
-    const currentTotalMinutes = initialTotalMinutes + additionalMinutes;
+    const safeElapsed = Math.max(0, realSecondsElapsed);
+    const completedDays = Math.floor(safeElapsed / fullCycleRealSeconds);
+    const secondsIntoCycle = safeElapsed % fullCycleRealSeconds;
 
-    const currentDay = Math.floor(currentTotalMinutes / 1440) + 1;
+    let offsetMinutesFromWorkStart: number;
+    if (secondsIntoCycle < TIME_CONFIG.WORKDAY_REAL_SECONDS) {
+      // Active workday (8:00 AM -> 5:30 PM = 570 game mins) at x1.5 acceleration
+      offsetMinutesFromWorkStart = Math.floor(
+        (secondsIntoCycle * TIME_CONFIG.TIME_SCALE_RATIO) / 60
+      );
+    } else {
+      // Compressed overnight after-hours (5:30 PM -> 8:00 AM next day) over 45 real minutes
+      const overnightRatio =
+        (secondsIntoCycle - TIME_CONFIG.WORKDAY_REAL_SECONDS) /
+        TIME_CONFIG.OVERNIGHT_REAL_SECONDS;
+      offsetMinutesFromWorkStart =
+        TIME_CONFIG.WORKDAY_GAME_MINUTES +
+        Math.floor(overnightRatio * TIME_CONFIG.OVERNIGHT_GAME_MINUTES);
+    }
+
+    const baseStartMinutes = startingHour * 60 + startingMinute;
+    const totalMinutesSinceDay1 =
+      (startingDay - 1 + completedDays) * 1440 +
+      baseStartMinutes +
+      offsetMinutesFromWorkStart;
+
+    const currentDay = Math.floor(totalMinutesSinceDay1 / 1440) + 1;
     const currentMonth = Math.floor((currentDay - 1) / TIME_CONFIG.DAYS_PER_MONTH) + 1;
-    const minutesInDay = currentTotalMinutes % 1440;
+    const minutesInDay = totalMinutesSinceDay1 % 1440;
     const currentHour = Math.floor(minutesInDay / 60);
     const currentMinute = minutesInDay % 60;
 
@@ -78,8 +112,8 @@ export class GameClockService {
     const dayOfWeek = TIME_CONFIG.DAYS_OF_WEEK[dayIndex];
     const isWeekend = dayIndex >= 5; // Saturday or Sunday
 
-    const isWorkHours = !isWeekend && currentHour >= TIME_CONFIG.WORK_START_HOUR && currentHour < TIME_CONFIG.WORK_END_HOUR;
-    const isOvertime = !isWeekend && currentHour >= TIME_CONFIG.WORK_END_HOUR && currentHour < 22;
+    const isWorkHours = !isWeekend && minutesInDay >= workStartMinutes && minutesInDay < workEndMinutes;
+    const isOvertime = !isWeekend && minutesInDay >= workEndMinutes && currentHour < 22;
 
     const dayOfMonth = ((currentDay - 1) % TIME_CONFIG.DAYS_PER_MONTH) + 1;
     const isPayday = dayOfMonth === TIME_CONFIG.PAYDAY_DAY_OF_MONTH;
@@ -137,9 +171,9 @@ export class GameClockService {
       Math.floor((effectiveEnd.getTime() - clockRecord.baselineRealTime.getTime()) / 1000)
     );
 
-    const state = GameClockService.calculateState(realSecondsElapsed, 1, 9, 0);
+    const state = GameClockService.calculateState(realSecondsElapsed, 1, 8, 0);
     state.isPaused = clockRecord.isPaused;
-    state.accelerationMultiplier = clockRecord.accelerationMultiplier;
+    state.accelerationMultiplier = TIME_CONFIG.TIME_SCALE_RATIO;
 
     const completedPaydays =
       state.dayOfMonth >= TIME_CONFIG.PAYDAY_DAY_OF_MONTH

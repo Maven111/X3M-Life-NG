@@ -110,6 +110,8 @@ function loadCharacterBundleOnce(): Promise<LoadedCharacterBundle> {
         }
         cachedBundlePromise = null;
         throw cdnErr;
+      } finally {
+        dracoLoader.dispose();
       }
     })().catch((err) => {
       cachedBundlePromise = null;
@@ -117,6 +119,12 @@ function loadCharacterBundleOnce(): Promise<LoadedCharacterBundle> {
     });
   }
   return cachedBundlePromise;
+}
+
+export function preloadCharacterBundle(): void {
+  if (typeof window !== 'undefined') {
+    void loadCharacterBundleOnce().catch(() => {});
+  }
 }
 
 function findRigNode(root: THREE.Object3D, suffix: string): THREE.Object3D | null {
@@ -1705,13 +1713,32 @@ function FBXPlayerRig({
 
     const prevAction = activeActionRef.current;
     if (prevAction && prevAction !== nextAction) {
-      prevAction.fadeOut(0.3);
-      nextAction.reset().fadeIn(0.3).play();
+      prevAction.fadeOut(0.28);
+      nextAction.reset();
+      nextAction.enabled = true;
+      nextAction.setEffectiveWeight(1);
+      nextAction.fadeIn(0.28).play();
     } else if (!prevAction) {
-      nextAction.reset().fadeIn(0.25).play();
+      // Snap synchronously into natural Idle on first frame (prevents T-pose / hair-at-feet glitch)
+      nextAction.reset();
+      nextAction.enabled = true;
+      nextAction.setEffectiveWeight(1);
+      nextAction.play();
+      mixer.update(0.05);
+      model.updateMatrixWorld(true);
+      if (groupRef.current && headBoneRef.current && headAnchorRef.current) {
+        groupRef.current.updateWorldMatrix(true, false);
+        headBoneRef.current.updateWorldMatrix(true, false);
+        invRootMatrix.current.copy(groupRef.current.matrixWorld).invert();
+        headBoneRef.current.getWorldPosition(worldPos.current);
+        headBoneRef.current.getWorldQuaternion(worldQuat.current);
+        localPos.current.copy(worldPos.current).applyMatrix4(invRootMatrix.current);
+        headAnchorRef.current.position.copy(localPos.current);
+        headAnchorRef.current.quaternion.copy(worldQuat.current);
+      }
     }
     activeActionRef.current = nextAction;
-  }, [clips, activeAnim, rigReady]);
+  }, [clips, activeAnim, model, rigReady]);
 
   // 3. Apply LIVE shader uniforms for Skin Tone, Face Sliders, Tops, Shorts, Shoes, and Hair
   useEffect(() => {
@@ -1849,10 +1876,11 @@ function FBXPlayerRig({
     secondaryHex
   ]);
 
-  // 4. Advance Idle/Walking animation & sync Head anchor cleanly (scaled proportionally with build/height)
+  // 4. Advance Idle/Walking animation & sync Head anchor cleanly (clamped delta prevents decode-stall jumps)
   useFrame((_, delta) => {
+    const dt = Math.min(delta, 0.05);
     if (mixerRef.current) {
-      mixerRef.current.update(delta);
+      mixerRef.current.update(dt);
     }
 
     if (groupRef.current && headBoneRef.current && headAnchorRef.current) {
@@ -1886,8 +1914,12 @@ function FBXPlayerRig({
         <primitive object={model} />
       </group>
 
-      {/* Head Anchor synced to mixamorig4:Head with matching build & height scaling */}
-      <group ref={headAnchorRef} scale={[buildDims.sx, heightScale, buildDims.sz]}>
+      {/* Head Anchor synced to mixamorig4:Head with safe initial head height (prevents frame-0 flash at feet) */}
+      <group
+        ref={headAnchorRef}
+        position={[0, 1.48 * heightScale, 0]}
+        scale={[buildDims.sx, heightScale, buildDims.sz]}
+      >
         <HairSculpture3D
           hairstyle={hairstyle}
           headHeight={headHeight}

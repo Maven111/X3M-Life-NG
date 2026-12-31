@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { createServerSupabaseClient } from '@/lib/supabase/server';
+import { getVerifiedServerUser } from '@/lib/supabase/server';
 import { PlayerService, extractAuthIdentity } from '@/services/player.service';
 
 export const dynamic = 'force-dynamic';
@@ -7,18 +7,14 @@ export const dynamic = 'force-dynamic';
 /**
  * GET /api/player/me
  * Server-authoritative identity endpoint.
- * Resolves the authenticated Supabase session, ensures a base `Player` row exists,
- * and returns the player's profile, active employment spell, and onboarding state.
+ * Uses cached `getVerifiedServerUser()` + fast DB timeout fallback so routing through
+ * `/onboarding` and `/office` stays responsive even under high DB latency.
  */
 export async function GET() {
   try {
-    const supabase = createServerSupabaseClient();
-    const {
-      data: { user },
-      error
-    } = await supabase.auth.getUser();
+    const user = await getVerifiedServerUser();
 
-    if (error || !user) {
+    if (!user) {
       return NextResponse.json(
         { authenticated: false, error: 'Not authenticated' },
         { status: 401 }
@@ -26,12 +22,20 @@ export async function GET() {
     }
 
     const authIdentity = extractAuthIdentity(user);
-    const player = await PlayerService.ensureAndGetPlayer(authIdentity);
+    let player = null;
+    try {
+      player = await Promise.race([
+        PlayerService.ensureAndGetPlayer(authIdentity),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 3200))
+      ]);
+    } catch (dbErr) {
+      console.warn('[API /api/player/me] DB lookup degraded:', dbErr);
+    }
 
-    const activeEmployee = player.employees?.[0] ?? null;
-    const needsOnboarding = !player.profile || !activeEmployee;
+    const activeEmployee = player?.employees?.[0] ?? null;
+    const needsOnboarding = player ? !player.profile || !activeEmployee : true;
     const fallbackUsername =
-      player.username ||
+      player?.username ||
       authIdentity.username ||
       (user.email ? user.email.split('@')[0] : null);
 
@@ -51,7 +55,14 @@ export async function GET() {
             profile: player.profile,
             employee: activeEmployee
           }
-        : null
+        : {
+            id: user.id,
+            fullName: authIdentity.fullName,
+            username: fallbackUsername,
+            status: 'ACTIVE',
+            profile: null,
+            employee: null
+          }
     });
   } catch (err) {
     console.error('[API /api/player/me] Error:', err);

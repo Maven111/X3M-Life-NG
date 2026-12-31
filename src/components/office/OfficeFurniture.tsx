@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
+import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import { createScreenTexture, createPosterTexture } from './officeTextures';
 
@@ -356,6 +357,299 @@ export function PlanterDivider({
           <meshStandardMaterial color={idx % 2 === 0 ? '#2D6A4F' : '#40916C'} roughness={0.65} />
         </mesh>
       ))}
+    </group>
+  );
+}
+
+/**
+ * Championship-style Snooker Table for the Creative Hub between BU1 and BU2.
+ */
+export function SnookerTable({
+  position,
+  rotation = [0, 0, 0],
+  shotNonce = 0
+}: {
+  position: [number, number, number];
+  rotation?: [number, number, number];
+  shotNonce?: number;
+}) {
+  const redBalls = useMemo<[number, number][]>(() => {
+    const arr: [number, number][] = [];
+    for (let row = 0; row < 4; row++) {
+      for (let col = 0; col <= row; col++) {
+        arr.push([(col - row / 2) * 0.062, -0.52 - row * 0.054]);
+      }
+    }
+    return arr;
+  }, []);
+
+  const cueBallRef = useRef<THREE.Mesh>(null);
+  const redBallRefs = useRef<(THREE.Mesh | null)[]>([]);
+  const shotElapsedRef = useRef<number | null>(null);
+  const lastShotNonceRef = useRef(0);
+
+  useEffect(() => {
+    if (shotNonce > 0 && shotNonce !== lastShotNonceRef.current) {
+      lastShotNonceRef.current = shotNonce;
+      shotElapsedRef.current = 0;
+    }
+  }, [shotNonce]);
+
+  useFrame((_, delta) => {
+    if (shotElapsedRef.current === null) return;
+    shotElapsedRef.current += Math.min(delta, 0.05);
+    const t = shotElapsedRef.current;
+
+    // 0.0 - 1.1s: Player aims with cue stick; 1.1 - 1.65s: Cue ball rolls down to break red pack
+    if (cueBallRef.current) {
+      if (t < 1.1) {
+        cueBallRef.current.position.set(0.02, 0.854, 0.94);
+      } else if (t < 1.65) {
+        const p = (t - 1.1) / 0.55;
+        const easeOut = 1 - (1 - p) * (1 - p);
+        cueBallRef.current.position.set(
+          THREE.MathUtils.lerp(0.02, 0.0, easeOut),
+          0.854,
+          THREE.MathUtils.lerp(0.94, -0.46, easeOut)
+        );
+      } else if (t < 3.4) {
+        const p = Math.min(1, (t - 1.65) / 0.9);
+        const ease = 1 - Math.pow(1 - p, 3);
+        cueBallRef.current.position.set(
+          THREE.MathUtils.lerp(0.0, -0.22, ease),
+          0.854,
+          THREE.MathUtils.lerp(-0.46, -0.18, ease)
+        );
+      } else {
+        cueBallRef.current.position.set(0.08, 0.854, 0.94);
+      }
+    }
+
+    // Scatter red balls upon impact (t >= 1.6s) and reset cleanly at t >= 4.4s
+    const scatterOffsets: [number, number][] = [
+      [-0.24, -0.22],
+      [0.26, -0.16],
+      [-0.42, -0.46],
+      [0.34, -0.38],
+      [-0.14, -0.32],
+      [0.18, -0.28],
+      [-0.58, -0.58],
+      [0.44, -0.26],
+      [-0.31, -0.12],
+      [0.12, -0.44]
+    ];
+
+    redBalls.forEach(([bx, bz], i) => {
+      const m = redBallRefs.current[i];
+      if (!m) return;
+      if (t >= 1.6 && t < 4.4) {
+        const p = Math.min(1, (t - 1.6) / 1.15);
+        const ease = 1 - Math.pow(1 - p, 3);
+        const [ox, oz] = scatterOffsets[i % scatterOffsets.length];
+        m.position.set(
+          THREE.MathUtils.clamp(bx + ox * ease, -0.58, 0.58),
+          0.854,
+          THREE.MathUtils.clamp(bz + oz * ease, -1.16, 1.16)
+        );
+      } else {
+        m.position.set(bx, 0.854, bz);
+      }
+    });
+
+    if (t >= 4.4) {
+      shotElapsedRef.current = null;
+    }
+  });
+
+  return (
+    <group position={position} rotation={rotation}>
+      {/* 4 Mahogany Legs with Brass Ferrules */}
+      {[
+        [-0.58, -1.12],
+        [0.58, -1.12],
+        [-0.58, 1.12],
+        [0.58, 1.12]
+      ].map(([lx, lz], i) => (
+        <group key={i} position={[lx, 0, lz]}>
+          <mesh position={[0, 0.36, 0]} castShadow receiveShadow>
+            <cylinderGeometry args={[0.065, 0.048, 0.72, 12]} />
+            <meshStandardMaterial color="#3E2415" roughness={0.44} metalness={0.08} />
+          </mesh>
+          <mesh position={[0, 0.03, 0]}>
+            <cylinderGeometry args={[0.052, 0.052, 0.06, 12]} />
+            <meshStandardMaterial color="#D97706" roughness={0.3} metalness={0.78} />
+          </mesh>
+        </group>
+      ))}
+
+      {/* Mahogany Apron & Under-Frame */}
+      <mesh position={[0, 0.73, 0]} castShadow receiveShadow>
+        <boxGeometry args={[1.48, 0.16, 2.66]} />
+        <meshStandardMaterial color="#4A2B18" roughness={0.42} metalness={0.08} />
+      </mesh>
+
+      {/* Emerald Baize Playing Felt */}
+      <mesh position={[0, 0.818, 0]} receiveShadow>
+        <boxGeometry args={[1.28, 0.02, 2.46]} />
+        <meshStandardMaterial color="#0D6E48" roughness={0.92} />
+      </mesh>
+
+      {/* White Baulk Line */}
+      <mesh position={[0, 0.829, 0.72]}>
+        <boxGeometry args={[1.24, 0.002, 0.008]} />
+        <meshStandardMaterial color="#ECFDF5" roughness={0.8} />
+      </mesh>
+
+      {/* Cushioned Rails (4 sides) */}
+      <mesh position={[-0.7, 0.84, 0]} castShadow receiveShadow>
+        <boxGeometry args={[0.14, 0.065, 2.72]} />
+        <meshStandardMaterial color="#5A341D" roughness={0.38} metalness={0.08} />
+      </mesh>
+      <mesh position={[0.7, 0.84, 0]} castShadow receiveShadow>
+        <boxGeometry args={[0.14, 0.065, 2.72]} />
+        <meshStandardMaterial color="#5A341D" roughness={0.38} metalness={0.08} />
+      </mesh>
+      <mesh position={[0, 0.84, -1.3]} castShadow receiveShadow>
+        <boxGeometry args={[1.54, 0.065, 0.14]} />
+        <meshStandardMaterial color="#5A341D" roughness={0.38} metalness={0.08} />
+      </mesh>
+      <mesh position={[0, 0.84, 1.3]} castShadow receiveShadow>
+        <boxGeometry args={[1.54, 0.065, 0.14]} />
+        <meshStandardMaterial color="#5A341D" roughness={0.38} metalness={0.08} />
+      </mesh>
+
+      {/* 6 Pocket Rings (4 Corners + 2 Middle) */}
+      {[
+        [-0.63, -1.23],
+        [0.63, -1.23],
+        [-0.65, 0],
+        [0.65, 0],
+        [-0.63, 1.23],
+        [0.63, 1.23]
+      ].map(([px, pz], i) => (
+        <mesh key={i} position={[px, 0.855, pz]}>
+          <cylinderGeometry args={[0.068, 0.068, 0.045, 14]} />
+          <meshStandardMaterial color="#111827" roughness={0.85} />
+        </mesh>
+      ))}
+
+      {/* Red Snooker Triangle Pack */}
+      {redBalls.map(([bx, bz], i) => (
+        <mesh
+          key={i}
+          ref={(el) => {
+            redBallRefs.current[i] = el;
+          }}
+          position={[bx, 0.854, bz]}
+          castShadow
+        >
+          <sphereGeometry args={[0.027, 10, 10]} />
+          <meshStandardMaterial color="#DC2626" roughness={0.18} metalness={0.12} />
+        </mesh>
+      ))}
+
+      {/* Colored Spot Balls & Cue Ball */}
+      {[
+        { pos: [0, 0.854, -0.95] as [number, number, number], color: '#111827' },
+        { pos: [0, 0.854, -0.35] as [number, number, number], color: '#EC4899' },
+        { pos: [0, 0.854, 0] as [number, number, number], color: '#2563EB' },
+        { pos: [0, 0.854, 0.72] as [number, number, number], color: '#78350F' },
+        { pos: [-0.22, 0.854, 0.72] as [number, number, number], color: '#16A34A' },
+        { pos: [0.22, 0.854, 0.72] as [number, number, number], color: '#EAB308' }
+      ].map((b, i) => (
+        <mesh key={i} position={b.pos} castShadow>
+          <sphereGeometry args={[0.027, 10, 10]} />
+          <meshStandardMaterial color={b.color} roughness={0.18} metalness={0.12} />
+        </mesh>
+      ))}
+      <mesh ref={cueBallRef} position={[0.08, 0.854, 0.94]} castShadow>
+        <sphereGeometry args={[0.027, 10, 10]} />
+        <meshStandardMaterial color="#F8FAFC" roughness={0.15} metalness={0.08} />
+      </mesh>
+
+      {/* Two Wooden Cue Sticks Resting on the Right Rail */}
+      {[-0.03, 0.03].map((offset, i) => (
+        <mesh
+          key={i}
+          position={[0.7 + offset, 0.882, 0.1 + i * 0.08]}
+          rotation={[Math.PI / 2, 0, i === 0 ? 0.02 : -0.02]}
+          castShadow
+        >
+          <cylinderGeometry args={[0.008, 0.015, 1.45, 8]} />
+          <meshStandardMaterial color={i === 0 ? '#D6B083' : '#9A6B42'} roughness={0.35} />
+        </mesh>
+      ))}
+    </group>
+  );
+}
+
+/**
+ * Modern Office Water Dispenser with 5-gallon translucent bottle, hot/cold taps & cup sleeve.
+ */
+export function WaterDispenser({
+  position,
+  rotation = [0, 0, 0]
+}: {
+  position: [number, number, number];
+  rotation?: [number, number, number];
+}) {
+  return (
+    <group position={position} rotation={rotation}>
+      {/* Main Sleek White Cabinet */}
+      <mesh position={[0, 0.48, 0]} castShadow receiveShadow>
+        <boxGeometry args={[0.36, 0.96, 0.36]} />
+        <meshStandardMaterial color="#F8FAFC" roughness={0.32} metalness={0.08} />
+      </mesh>
+      {/* Dark Charcoal Base Plinth */}
+      <mesh position={[0, 0.03, 0]}>
+        <boxGeometry args={[0.37, 0.06, 0.37]} />
+        <meshStandardMaterial color="#1E293B" roughness={0.55} />
+      </mesh>
+      {/* Recessed Dispenser Alcove */}
+      <mesh position={[0, 0.72, 0.13]}>
+        <boxGeometry args={[0.26, 0.24, 0.12]} />
+        <meshStandardMaterial color="#1E293B" roughness={0.45} />
+      </mesh>
+      {/* Drip Tray Grate */}
+      <mesh position={[0, 0.61, 0.17]}>
+        <boxGeometry args={[0.26, 0.02, 0.08]} />
+        <meshStandardMaterial color="#94A3B8" roughness={0.35} metalness={0.65} />
+      </mesh>
+      {/* Hot (Red) & Cold (Blue) Taps */}
+      <mesh position={[-0.06, 0.8, 0.19]}>
+        <boxGeometry args={[0.035, 0.045, 0.03]} />
+        <meshStandardMaterial color="#E11D48" roughness={0.3} />
+      </mesh>
+      <mesh position={[0.06, 0.8, 0.19]}>
+        <boxGeometry args={[0.035, 0.045, 0.03]} />
+        <meshStandardMaterial color="#0EA5E9" roughness={0.3} />
+      </mesh>
+      {/* Bottle Collar Ring */}
+      <mesh position={[0, 0.98, 0]}>
+        <cylinderGeometry args={[0.11, 0.125, 0.05, 16]} />
+        <meshStandardMaterial color="#CBD5E1" roughness={0.35} metalness={0.3} />
+      </mesh>
+      {/* Translucent 5-Gallon Water Jug */}
+      <mesh position={[0, 1.19, 0]} castShadow>
+        <cylinderGeometry args={[0.145, 0.145, 0.38, 18]} />
+        <meshPhysicalMaterial
+          color="#7DD3FC"
+          transparent
+          opacity={0.52}
+          roughness={0.12}
+          metalness={0.05}
+        />
+      </mesh>
+      {/* Inner Water Level */}
+      <mesh position={[0, 1.14, 0]}>
+        <cylinderGeometry args={[0.132, 0.132, 0.26, 16]} />
+        <meshStandardMaterial color="#38BDF8" transparent opacity={0.42} roughness={0.15} />
+      </mesh>
+      {/* Side-Mounted Paper Cup Dispenser */}
+      <mesh position={[0.21, 0.78, 0]} castShadow>
+        <cylinderGeometry args={[0.038, 0.038, 0.28, 12]} />
+        <meshStandardMaterial color="#E2E8F0" roughness={0.35} />
+      </mesh>
     </group>
   );
 }

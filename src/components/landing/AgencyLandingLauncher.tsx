@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -12,10 +12,13 @@ import {
   Play,
   LogIn,
   LogOut,
-  UserCheck
+  UserCheck,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
 import { BrandLogo, Button, Badge } from '@/components/ui';
 import { AnimatedHeroBackdrop } from './AnimatedHeroBackdrop';
+import { agencySound } from '@/lib/audio/agencySoundEngine';
 
 export interface LandingSessionInfo {
   isAuthenticated: boolean;
@@ -94,6 +97,38 @@ export function AgencyLandingLauncher({ session }: { session: LandingSessionInfo
   const router = useRouter();
   const [selectedCode, setSelectedCode] = useState<string>(TRACK_TILES[0].code);
   const [signingOut, setSigningOut] = useState(false);
+  const [audioMuted, setAudioMuted] = useState<boolean>(false);
+
+  useEffect(() => {
+    setAudioMuted(agencySound.isMuted());
+
+    const unlockAndStartAmbience = () => {
+      if (!agencySound.isMuted()) {
+        agencySound.startHomepageAmbience();
+      }
+      window.removeEventListener('pointerdown', unlockAndStartAmbience);
+      window.removeEventListener('keydown', unlockAndStartAmbience);
+    };
+
+    window.addEventListener('pointerdown', unlockAndStartAmbience, { passive: true });
+    window.addEventListener('keydown', unlockAndStartAmbience, { passive: true });
+
+    return () => {
+      window.removeEventListener('pointerdown', unlockAndStartAmbience);
+      window.removeEventListener('keydown', unlockAndStartAmbience);
+      agencySound.stopHomepageAmbience();
+    };
+  }, []);
+
+  const toggleAudio = () => {
+    const nextMuted = !audioMuted;
+    setAudioMuted(nextMuted);
+    agencySound.setMuted(nextMuted);
+    if (!nextMuted) {
+      agencySound.playClick();
+      agencySound.startHomepageAmbience();
+    }
+  };
 
   const activeTrack = TRACK_TILES.find((t) => t.code === selectedCode) || TRACK_TILES[0];
 
@@ -152,34 +187,50 @@ export function AgencyLandingLauncher({ session }: { session: LandingSessionInfo
           </Link>
         </div>
 
-        {/* Right HUD Controls: Sign In (visitors) or User + Sign Out (authenticated) */}
-        {session.isAuthenticated ? (
-          <div className="flex items-center gap-2.5">
-            <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-m3-full bg-brand-white/10 border border-brand-white/15 backdrop-blur-md text-xs font-body">
-              <UserCheck className="w-3.5 h-3.5 text-success" />
-              <span className="max-w-[150px] truncate text-brand-white/90">
-                {session.displayName || session.email || 'Signed In'}
-              </span>
-            </div>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              disabled={signingOut}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-m3-full bg-brand-white/10 hover:bg-error/85 border border-brand-white/20 text-xs font-semibold font-body text-brand-white transition-all cursor-pointer disabled:opacity-50"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>{signingOut ? 'Signing Out...' : 'Sign Out'}</span>
-            </button>
-          </div>
-        ) : (
-          <Link
-            href="/auth?mode=login"
-            className="inline-flex items-center gap-2 px-5 py-2 rounded-m3-full bg-brand-white/12 hover:bg-brand-white/22 border border-brand-white/25 backdrop-blur-md text-xs sm:text-sm font-display font-semibold text-brand-white transition-all shadow-elevation-1"
+        {/* Right HUD Controls: Sound Toggle + Sign In / User */}
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={toggleAudio}
+            aria-label={audioMuted ? 'Unmute Agency Sound' : 'Mute Agency Sound'}
+            title={audioMuted ? 'Enable 9-5 Agency Sound' : 'Mute Agency Sound'}
+            className="inline-flex items-center justify-center w-9 h-9 rounded-m3-full bg-brand-white/10 hover:bg-brand-white/20 border border-brand-white/20 backdrop-blur-md text-brand-white transition-all cursor-pointer"
           >
-            <LogIn className="w-4 h-4" />
-            <span>Sign In</span>
-          </Link>
-        )}
+            {audioMuted ? <VolumeX className="w-4 h-4 text-white/60" /> : <Volume2 className="w-4 h-4 text-amber-300" />}
+          </button>
+
+          {session.isAuthenticated ? (
+            <div className="flex items-center gap-2.5">
+              <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-m3-full bg-brand-white/10 border border-brand-white/15 backdrop-blur-md text-xs font-body">
+                <UserCheck className="w-3.5 h-3.5 text-success" />
+                <span className="max-w-[150px] truncate text-brand-white/90">
+                  {session.displayName || session.email || 'Signed In'}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  agencySound.playClick();
+                  void handleSignOut();
+                }}
+                disabled={signingOut}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-m3-full bg-brand-white/10 hover:bg-error/85 border border-brand-white/20 text-xs font-semibold font-body text-brand-white transition-all cursor-pointer disabled:opacity-50"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>{signingOut ? 'Signing Out...' : 'Sign Out'}</span>
+              </button>
+            </div>
+          ) : (
+            <Link
+              href="/auth?mode=login"
+              onClick={() => agencySound.playClick()}
+              className="inline-flex items-center gap-2 px-5 py-2 rounded-m3-full bg-brand-white/12 hover:bg-brand-white/22 border border-brand-white/25 backdrop-blur-md text-xs sm:text-sm font-display font-semibold text-brand-white transition-all shadow-elevation-1"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>Sign In</span>
+            </Link>
+          )}
+        </div>
       </header>
 
       {/* =====================================================================
@@ -196,7 +247,10 @@ export function AgencyLandingLauncher({ session }: { session: LandingSessionInfo
                 <button
                   key={track.code}
                   type="button"
-                  onClick={() => setSelectedCode(track.code)}
+                  onClick={() => {
+                    agencySound.playClick();
+                    setSelectedCode(track.code);
+                  }}
                   className={`group relative flex-shrink-0 w-20 h-20 sm:w-24 sm:h-24 rounded-m3-lg flex flex-col items-center justify-center gap-1.5 transition-all duration-200 cursor-pointer backdrop-blur-md ${
                     isSelected
                       ? 'bg-brand-gradient-primary text-brand-white ring-2 ring-brand-white shadow-elevation-4 scale-105'
